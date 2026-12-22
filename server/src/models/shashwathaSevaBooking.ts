@@ -56,6 +56,10 @@ export type ShashwathaSevaPayment = {
 export type ShashwathaSevaBooking = {
   id: string
   createdByUserId?: string
+  status?: 'ACTIVE' | 'CANCELLED'
+  cancelledAt?: string
+  cancelledByUserId?: string
+  cancellationReason?: string
   receiptNumber: string
   createdAt: string
   sevedarId: string

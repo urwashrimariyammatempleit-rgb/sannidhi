@@ -1,4 +1,4 @@
-import { readShashwathaSevaBookings } from './shashwathaSevaBookingStorage.js'
+import { readShashwathaSevaBookings } from './shashwathaSevaBookingRepository.js'
 
 export async function isShashwathaSevaUsedInBooking(
   shashwathaSevaId: string,

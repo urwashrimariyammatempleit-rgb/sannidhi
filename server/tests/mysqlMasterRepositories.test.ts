@@ -64,8 +64,13 @@ import {
   listNityaSevas,
   removeNityaSeva,
 } from '../src/services/nityaSevaRepository.js'
+import {
+  createNityaSevaBooking,
+  NityaSevaBookingConflictError,
+} from '../src/services/nityaSevaBookingRepository.js'
 import { miscellaneousReceiptItemsRepository } from '../src/services/namedMasterRepository.js'
 import { addSevedar } from '../src/services/sevedarRepository.js'
+import { encryptSensitiveField } from '../src/utils/sensitiveData.js'
 import {
   createSalesItem,
   deleteSalesItem,
@@ -78,6 +83,12 @@ import {
   listShashwathaSevas,
   removeShashwathaSeva,
 } from '../src/services/shashwathaSevaRepository.js'
+import {
+  createShashwathaSevaBooking,
+  getShashwathaSevaBookingById,
+  listShashwathaSevaBookings,
+  ShashwathaSevaBookingConflictError,
+} from '../src/services/shashwathaSevaBookingRepository.js'
 import {
   createUser,
   deleteUser,
@@ -101,6 +112,29 @@ if (
     !process.env.DB_NAME?.toLowerCase().includes('test'))
 ) {
   throw new Error('MySQL repository tests require a local test database.')
+}
+
+async function createTestSevedarWithPan() {
+  const sevedar = await addSevedar({
+    firstName: 'Local',
+    lastName: `Booking-${randomUUID()}`,
+    primaryMobile: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+    address: 'Local integration test',
+  })
+  const panCardNumber = `TEST-PAN-${randomUUID()}`
+  const encryptedPan = encryptSensitiveField(panCardNumber)
+  await getMysqlPool().execute(
+    `UPDATE sevedars SET pan_ciphertext = ?, pan_nonce = ?, pan_auth_tag = ?,
+       pan_key_version = ? WHERE id = ?`,
+    [
+      encryptedPan.ciphertext,
+      encryptedPan.nonce,
+      encryptedPan.authTag,
+      encryptedPan.keyVersion,
+      sevedar.id,
+    ],
+  )
+  return { ...sevedar, panCardNumber }
 }
 
 test('encrypted bank accounts can be read through the MySQL repository', { skip: !enabled }, async () => {
@@ -429,6 +463,100 @@ test('Nitya and Shashwatha Seva masters are stored in MySQL', { skip: !enabled }
     if (shashwathaSevaId) await removeShashwathaSeva(shashwathaSevaId)
     await removeDeity(deity.id)
   }
+})
+
+test('Nitya Seva bookings reserve unique tokens and are encrypted and idempotent', { skip: !enabled }, async () => {
+  const seva = (await listNityaSevas())[0]
+  const sevedar = await createTestSevedarWithPan()
+  const bank = (await listBanks(true))[0]
+  const user = (await listUsers())[0]
+  assert.ok(seva)
+  assert.ok(sevedar)
+  assert.ok(bank)
+  assert.ok(user)
+  const input = {
+    idempotencyKey: `mysql-nitya-${randomUUID()}`,
+    sevedarId: sevedar.id,
+    sevaInNameOf: 'Local test',
+    remarks: 'Local integration test',
+    sendPrasad: false,
+    paymentMode: 'UPI' as const,
+    bankId: bank.id,
+    amountReceivedRupees: seva.amount,
+    items: [{
+      nityaSevaId: seva.id,
+      quantity: 1,
+      performanceDate: new Date().toISOString().slice(0, 10),
+    }],
+  }
+  const first = await createNityaSevaBooking(input, user.id)
+  const retry = await createNityaSevaBooking(input, user.id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(first.booking.receiptNumber, retry.booking.receiptNumber)
+  assert.ok(first.booking.items[0].tokenNumber)
+  assert.equal(first.booking.sevedar.panCardNumber, sevedar.panCardNumber)
+  assert.equal(first.booking.payment.bankAccountNumber, bank.accountNumber)
+  assert.equal(first.booking.payment.status, 'PAID')
+  await assert.rejects(
+    createNityaSevaBooking({ ...input, remarks: 'Changed request' }, user.id),
+    NityaSevaBookingConflictError,
+  )
+
+  const [snapshotRows] = await getMysqlPool().execute<Array<RowDataPacket & {
+    pan_ciphertext: Buffer
+    account_ciphertext: Buffer | null
+  }>>(
+    `SELECT b.sevedar_pan_ciphertext AS pan_ciphertext,
+       p.bank_account_ciphertext AS account_ciphertext
+     FROM nitya_seva_bookings b
+     JOIN receipt_payments p ON p.receipt_id = b.receipt_id
+     WHERE b.receipt_id = ?`,
+    [first.booking.id],
+  )
+  assert.ok(snapshotRows[0])
+  assert.notEqual(snapshotRows[0].pan_ciphertext.toString('utf8'), sevedar.panCardNumber)
+  assert.ok(snapshotRows[0].account_ciphertext)
+  assert.notEqual(snapshotRows[0].account_ciphertext.toString('utf8'), bank.accountNumber)
+})
+
+test('Shashwatha Seva bookings persist receipt and encrypted payment snapshots idempotently', { skip: !enabled }, async () => {
+  const seva = (await listShashwathaSevas())[0]
+  const sevedar = await createTestSevedarWithPan()
+  const bank = (await listBanks(true))[0]
+  const user = (await listUsers())[0]
+  assert.ok(seva)
+  assert.ok(sevedar)
+  assert.ok(bank)
+  assert.ok(user)
+  const input = {
+    idempotencyKey: `mysql-shashwatha-${randomUUID()}`,
+    sevedarId: sevedar.id,
+    sevaInNameOf: 'Local test',
+    remarks: 'Local integration test',
+    sendPrasad: true,
+    paymentMode: 'UPI' as const,
+    bankId: bank.id,
+    amountReceivedRupees: seva.amount,
+    items: [{
+      shashwathaSevaId: seva.id,
+      quantity: 1,
+      performanceDate: new Date().toISOString().slice(0, 10),
+    }],
+  }
+  const first = await createShashwathaSevaBooking(input, user.id)
+  const retry = await createShashwathaSevaBooking(input, user.id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(first.booking.receiptNumber, retry.booking.receiptNumber)
+  assert.equal(first.booking.payment.bankAccountNumber, bank.accountNumber)
+  assert.equal(first.booking.payment.status, 'PAID')
+  assert.equal((await getShashwathaSevaBookingById(first.booking.id))?.sevedar.panCardNumber, sevedar.panCardNumber)
+  assert.ok((await listShashwathaSevaBookings()).some((booking) => booking.id === first.booking.id))
+  await assert.rejects(
+    createShashwathaSevaBooking({ ...input, remarks: 'Changed request' }, user.id),
+    ShashwathaSevaBookingConflictError,
+  )
 })
 
 test('miscellaneous item masters are stored in MySQL', { skip: !enabled }, async () => {
