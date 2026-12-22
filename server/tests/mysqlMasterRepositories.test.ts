@@ -65,11 +65,13 @@ import {
   listHallBookings,
 } from '../src/services/hallBookingRepository.js'
 import { cancelReceipt } from '../src/services/receiptCancellationRepository.js'
+import { issueMysqlReceiptNumber } from '../src/services/mysqlSequences.js'
 import {
   addNityaSeva,
   editNityaSeva,
   listNityaSevas,
   removeNityaSeva,
+  resetNityaSevaTokenCounter,
 } from '../src/services/nityaSevaRepository.js'
 import {
   createNityaSevaBooking,
@@ -509,6 +511,12 @@ test('Nitya Seva bookings reserve unique tokens and are encrypted and idempotent
     createNityaSevaBooking({ ...input, remarks: 'Changed request' }, user.id),
     NityaSevaBookingConflictError,
   )
+  await resetNityaSevaTokenCounter(seva.id)
+  const afterReset = await createNityaSevaBooking({
+    ...input,
+    idempotencyKey: `mysql-nitya-reset-${randomUUID()}`,
+  }, user.id)
+  assert.equal(afterReset.booking.items[0].tokenNumber, 1)
 
   const [snapshotRows] = await getMysqlPool().execute<Array<RowDataPacket & {
     pan_ciphertext: Buffer
@@ -525,6 +533,20 @@ test('Nitya Seva bookings reserve unique tokens and are encrypted and idempotent
   assert.notEqual(snapshotRows[0].pan_ciphertext.toString('utf8'), sevedar.panCardNumber)
   assert.ok(snapshotRows[0].account_ciphertext)
   assert.notEqual(snapshotRows[0].account_ciphertext.toString('utf8'), bank.accountNumber)
+})
+
+test('MySQL receipt sequences stay unique concurrently and switch fiscal year at IST midnight', { skip: !enabled }, async () => {
+  const issueAt = (date: string) => withMysqlTransaction(
+    (connection) => issueMysqlReceiptNumber(connection, 'DO', new Date(date)),
+  )
+  const sameYearNumbers = await Promise.all(
+    Array.from({ length: 8 }, () => issueAt('2026-12-18T12:00:00.000Z')),
+  )
+  assert.equal(new Set(sameYearNumbers).size, sameYearNumbers.length)
+  const beforeIstYearBoundary = await issueAt('2027-03-31T18:29:59.000Z')
+  const atIstYearBoundary = await issueAt('2027-03-31T18:30:00.000Z')
+  assert.match(beforeIstYearBoundary, /^DO26\/27-\d{3}$/)
+  assert.match(atIstYearBoundary, /^DO27\/28-\d{3}$/)
 })
 
 test('Shashwatha Seva bookings persist receipt and encrypted payment snapshots idempotently', { skip: !enabled }, async () => {
