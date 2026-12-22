@@ -33,6 +33,18 @@ import {
   removeDonationType,
 } from '../src/services/donationTypeRepository.js'
 import {
+  createDonationBooking,
+  getDonationBookingById,
+  listDonationBookings,
+  DonationBookingConflictError,
+} from '../src/services/donationBookingRepository.js'
+import {
+  createMiscellaneousReceipt,
+  getMiscellaneousReceiptById,
+  listMiscellaneousReceipts,
+  MiscellaneousReceiptConflictError,
+} from '../src/services/miscellaneousReceiptRepository.js'
+import {
   createHall,
   createHallCharge,
   createHallFloor,
@@ -53,6 +65,7 @@ import {
   removeNityaSeva,
 } from '../src/services/nityaSevaRepository.js'
 import { miscellaneousReceiptItemsRepository } from '../src/services/namedMasterRepository.js'
+import { addSevedar } from '../src/services/sevedarRepository.js'
 import {
   createSalesItem,
   deleteSalesItem,
@@ -277,6 +290,75 @@ test('donation types are created, updated, listed, and removed in MySQL', { skip
   } finally {
     if (donationTypeId) await removeDonationType(donationTypeId)
   }
+})
+
+test('donation receipts persist encrypted snapshots and enforce idempotency', { skip: !enabled }, async () => {
+  const donationType = (await listDonationTypes())[0]
+  assert.ok(donationType)
+  const sevedar = await addSevedar({
+    firstName: 'Test',
+    lastName: `Donor-${randomUUID()}`,
+    primaryMobile: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+    address: 'Local integration test',
+  })
+  const user = (await listUsers())[0]
+  assert.ok(user)
+  const input = {
+    idempotencyKey: `mysql-donation-${randomUUID()}`,
+    sevedarId: sevedar.id,
+    donationIn: 'AMOUNT' as const,
+    remarks: 'Local integration test',
+    paymentMode: 'CASH' as const,
+    items: [{ donationTypeId: donationType.id, amountRupees: 125.75 }],
+  }
+  const first = await createDonationBooking(input, user.id)
+  const retry = await createDonationBooking(input, user.id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(first.booking.totalAmountRupees, 125.75)
+  assert.equal(retry.booking.receiptNumber, first.booking.receiptNumber)
+  assert.equal((await getDonationBookingById(first.booking.id))?.sevedar.panCardNumber, '')
+  assert.ok((await listDonationBookings()).some((booking) => booking.id === first.booking.id))
+  await assert.rejects(
+    createDonationBooking({ ...input, remarks: 'changed request' }, user.id),
+    DonationBookingConflictError,
+  )
+})
+
+test('miscellaneous receipts persist partial payments and encrypted account snapshots', { skip: !enabled }, async () => {
+  const group = await miscellaneousReceiptItemsRepository.create({ name: `mysql-misc-${randomUUID()}` })
+  const sevedar = await addSevedar({
+    firstName: 'Test',
+    lastName: `Misc-${randomUUID()}`,
+    primaryMobile: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+    address: 'Local integration test',
+  })
+  const bank = (await listBanks(true))[0]
+  const user = (await listUsers())[0]
+  assert.ok(bank)
+  assert.ok(user)
+  const input = {
+    idempotencyKey: `mysql-misc-${randomUUID()}`,
+    sevedarId: sevedar.id,
+    remarks: 'Local integration test',
+    paymentMode: 'UPI' as const,
+    bankId: bank.id,
+    amountReceivedRupees: 50,
+    items: [{ itemId: group.id, amountRupees: 100 }],
+  }
+  const first = await createMiscellaneousReceipt(input, user.id)
+  const retry = await createMiscellaneousReceipt(input, user.id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(first.receipt.payment.balanceAmountRupees, 50)
+  assert.equal(first.receipt.payment.status, 'PARTIAL')
+  assert.equal(first.receipt.payment.bankAccountNumber, bank.accountNumber)
+  assert.equal((await getMiscellaneousReceiptById(first.receipt.id))?.payment.bankName, `${bank.bankName} – ${bank.branch}`)
+  assert.ok((await listMiscellaneousReceipts()).some((receipt) => receipt.id === first.receipt.id))
+  await assert.rejects(
+    createMiscellaneousReceipt({ ...input, amountReceivedRupees: 75 }, user.id),
+    MiscellaneousReceiptConflictError,
+  )
 })
 
 test('Nitya and Shashwatha Seva masters are stored in MySQL', { skip: !enabled }, async () => {
