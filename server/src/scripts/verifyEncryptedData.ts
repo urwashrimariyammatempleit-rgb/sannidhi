@@ -17,6 +17,7 @@ const encryptedFieldQueries = [
   ['donation receipt PAN snapshots', 'SELECT sevedar_pan_ciphertext AS ciphertext, sevedar_pan_nonce AS nonce, sevedar_pan_auth_tag AS auth_tag, sevedar_pan_key_version AS key_version FROM donation_bookings'],
   ['miscellaneous receipt PAN snapshots', 'SELECT sevedar_pan_ciphertext AS ciphertext, sevedar_pan_nonce AS nonce, sevedar_pan_auth_tag AS auth_tag, sevedar_pan_key_version AS key_version FROM miscellaneous_receipts'],
   ['receipt bank account snapshots', `SELECT bank_account_ciphertext AS ciphertext, bank_account_nonce AS nonce, bank_account_auth_tag AS auth_tag, bank_account_key_version AS key_version FROM receipt_payments WHERE bank_account_ciphertext IS NOT NULL`],
+  ['sales bank account snapshots', `SELECT bank_account_ciphertext AS ciphertext, bank_account_nonce AS nonce, bank_account_auth_tag AS auth_tag, bank_account_key_version AS key_version FROM sales_transactions WHERE bank_account_ciphertext IS NOT NULL`],
 ] as const
 
 async function run(): Promise<void> {

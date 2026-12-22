@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type { NewSalesItem, SalesItem, SalesItemUpdate } from '../models/sales.js'
-import {
-  readJsonArray,
-  salesItemsFilePath,
-  salesTransactionsFilePath,
-  serializeSalesWrite,
-  writeJsonArray,
-} from './salesStorage.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
+
+type SalesItemRow = RowDataPacket & {
+  id: string
+  name: string
+  price: string | number
+  gst_percent: string | number
+  is_active: number | boolean
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class SalesItemNotFoundError extends Error {
   constructor() {
@@ -29,91 +35,118 @@ export class SalesItemInUseError extends Error {
   }
 }
 
-function isSalesItem(value: unknown): value is SalesItem {
-  if (typeof value !== 'object' || value === null) return false
-  const item = value as Record<string, unknown>
-  return (
-    typeof item.id === 'string' &&
-    typeof item.name === 'string' &&
-    typeof item.priceRupees === 'number' &&
-    typeof item.gstPercent === 'number' &&
-    typeof item.isActive === 'boolean' &&
-    typeof item.createdAt === 'string' &&
-    typeof item.updatedAt === 'string'
-  )
-}
-
-function readItems(): Promise<SalesItem[]> {
-  return readJsonArray(salesItemsFilePath, isSalesItem, 'sales items')
-}
-
 function sameName(left: string, right: string): boolean {
   return left.toLocaleLowerCase() === right.toLocaleLowerCase()
 }
 
+function asIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid sales item date.')
+  return date.toISOString()
+}
+
+function toSalesItem(row: SalesItemRow): SalesItem {
+  return {
+    id: row.id,
+    name: row.name,
+    priceRupees: Number(row.price),
+    gstPercent: Number(row.gst_percent),
+    isActive: Boolean(row.is_active),
+    createdAt: asIsoString(row.created_at),
+    updatedAt: asIsoString(row.updated_at),
+  }
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
+async function readItems(connection?: PoolConnection): Promise<SalesItem[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<SalesItemRow[]>(
+    'SELECT id, name, price, gst_percent, is_active, created_at, updated_at FROM sales_items',
+  )
+  return rows.map(toSalesItem)
+}
+
 export async function listSalesItems(activeOnly = false): Promise<SalesItem[]> {
-  const items = await readItems()
-  return items
+  return (await readItems())
     .filter((item) => !activeOnly || item.isActive)
     .sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export function createSalesItem(input: NewSalesItem): Promise<SalesItem> {
-  return serializeSalesWrite(async () => {
-    const items = await readItems()
+  return withMysqlTransaction(async (connection) => {
+    const items = await readItems(connection)
     if (items.some((item) => sameName(item.name, input.name))) {
       throw new SalesItemDuplicateNameError()
     }
 
-    const now = new Date().toISOString()
-    const item: SalesItem = { id: randomUUID(), ...input, createdAt: now, updatedAt: now }
-    await writeJsonArray(salesItemsFilePath, [...items, item])
+    const now = new Date()
+    const item: SalesItem = {
+      id: randomUUID(),
+      ...input,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    }
+    try {
+      await connection.execute(
+        `INSERT INTO sales_items (id, name, price, gst_percent, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [item.id, item.name, item.priceRupees.toFixed(2), item.gstPercent.toFixed(2), item.isActive, now, now],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new SalesItemDuplicateNameError()
+      throw error
+    }
     return item
   })
 }
 
 export function updateSalesItem(id: string, update: SalesItemUpdate): Promise<SalesItem> {
-  return serializeSalesWrite(async () => {
-    const items = await readItems()
-    const index = items.findIndex((item) => item.id === id)
-    if (index === -1) throw new SalesItemNotFoundError()
-
+  return withMysqlTransaction(async (connection) => {
+    const items = await readItems(connection)
+    const existing = items.find((item) => item.id === id)
+    if (!existing) throw new SalesItemNotFoundError()
+    const newName = update.name
     if (
-      update.name !== undefined &&
-      items.some((item) => item.id !== id && sameName(item.name, update.name as string))
+      newName !== undefined &&
+      items.some((item) => item.id !== id && sameName(item.name, newName))
     ) {
       throw new SalesItemDuplicateNameError()
     }
 
-    const updated: SalesItem = {
-      ...items[index],
-      ...update,
-      updatedAt: new Date().toISOString(),
+    const updated: SalesItem = { ...existing, ...update, updatedAt: new Date().toISOString() }
+    try {
+      await connection.execute(
+        `UPDATE sales_items SET name = ?, price = ?, gst_percent = ?, is_active = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          updated.name,
+          updated.priceRupees.toFixed(2),
+          updated.gstPercent.toFixed(2),
+          updated.isActive,
+          new Date(updated.updatedAt),
+          id,
+        ],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new SalesItemDuplicateNameError()
+      throw error
     }
-    items[index] = updated
-    await writeJsonArray(salesItemsFilePath, items)
     return updated
   })
 }
 
 export function deleteSalesItem(id: string): Promise<void> {
-  return serializeSalesWrite(async () => {
-    const items = await readItems()
-    if (!items.some((item) => item.id === id)) throw new SalesItemNotFoundError()
-
-    const transactions = await readJsonArray(
-      salesTransactionsFilePath,
-      (value): value is { items: Array<{ salesItemId: string }> } =>
-        typeof value === 'object' && value !== null && Array.isArray((value as { items?: unknown }).items),
-      'sales transactions',
-    )
-    if (transactions.some((transaction) => transaction.items.some((item) => item.salesItemId === id))) {
-      throw new SalesItemInUseError()
+  return withMysqlTransaction(async (connection) => {
+    const [result] = await connection.execute('DELETE FROM sales_items WHERE id = ?', [id])
+    if (!('affectedRows' in result) || result.affectedRows !== 1) {
+      throw new SalesItemNotFoundError()
     }
-
-    await writeJsonArray(
-      salesItemsFilePath,
-      items.filter((item) => item.id !== id),
-    )
+  }).catch((error: unknown) => {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new SalesItemInUseError()
+    throw error
   })
 }

@@ -1,21 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type { Bank, BankUpdate, NewBank } from '../models/bank.js'
-import { readJsonArray, writeJsonArray } from './salesStorage.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
+import { decryptSensitiveField, encryptSensitiveField } from '../utils/sensitiveData.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const banksFilePath = resolve(repositoryDirectory, '../../data/banks.json')
-const couponTransactionsFilePath = resolve(repositoryDirectory, '../../data/coupon-transactions.json')
-const bookingFilePaths = [
-  'nitya-seva-bookings.json',
-  'shashwatha-seva-bookings.json',
-  'donation-transactions.json',
-  'miscellaneous-receipts.json',
-  'sales-transactions.json',
-].map((fileName) => resolve(repositoryDirectory, '../../data', fileName))
-
-let writeQueue: Promise<void> = Promise.resolve()
+type BankRow = RowDataPacket & {
+  id: string
+  bank_name: string
+  branch: string
+  account_ciphertext: Buffer
+  account_nonce: Buffer
+  account_auth_tag: Buffer
+  account_key_version: string
+  ifsc_code: string
+  is_active: number | boolean
+  is_default_coupon_bank: number | boolean
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class BankNotFoundError extends Error {
   constructor() {
@@ -45,35 +48,51 @@ export class BankInUseError extends Error {
   }
 }
 
-function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const result = writeQueue.then(operation, operation)
-  writeQueue = result.then(
-    () => undefined,
-    () => undefined,
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid bank date.')
+  return date.toISOString()
+}
+
+function toBank(row: BankRow): Bank {
+  return {
+    id: row.id,
+    bankName: row.bank_name,
+    branch: row.branch,
+    accountNumber: decryptSensitiveField({
+      ciphertext: row.account_ciphertext,
+      nonce: row.account_nonce,
+      authTag: row.account_auth_tag,
+      keyVersion: row.account_key_version,
+    }),
+    ifscCode: row.ifsc_code,
+    isActive: Boolean(row.is_active),
+    isDefaultCouponBank: Boolean(row.is_default_coupon_bank),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }
+}
+
+async function readBanks(connection?: PoolConnection): Promise<Bank[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<BankRow[]>(
+    `SELECT id, bank_name, branch, account_ciphertext, account_nonce, account_auth_tag,
+       account_key_version, ifsc_code, is_active, is_default_coupon_bank, created_at, updated_at
+     FROM banks`,
   )
-  return result
+  return rows.map(toBank)
 }
 
-function isBank(value: unknown): value is Bank {
-  if (typeof value !== 'object' || value === null) return false
-  const bank = value as Record<string, unknown>
-  return (
-    typeof bank.id === 'string' &&
-    typeof bank.bankName === 'string' &&
-    typeof bank.branch === 'string' &&
-    typeof bank.accountNumber === 'string' &&
-    typeof bank.ifscCode === 'string' &&
-    typeof bank.isActive === 'boolean' &&
-    typeof bank.createdAt === 'string' &&
-    typeof bank.updatedAt === 'string'
-  )
-}
-
-function readBanks(): Promise<Bank[]> {
-  return readJsonArray(banksFilePath, isBank, 'banks')
-}
-
-function isDuplicate(banks: Bank[], candidate: Pick<Bank, 'accountNumber' | 'ifscCode'>, ignoreId?: string) {
+function isDuplicate(
+  banks: Bank[],
+  candidate: Pick<Bank, 'accountNumber' | 'ifscCode'>,
+  ignoreId?: string,
+): boolean {
   return banks.some(
     (bank) =>
       bank.id !== ignoreId &&
@@ -82,9 +101,12 @@ function isDuplicate(banks: Bank[], candidate: Pick<Bank, 'accountNumber' | 'ifs
   )
 }
 
+function encryptedAccount(value: string) {
+  return encryptSensitiveField(value)
+}
+
 export async function listBanks(activeOnly = false): Promise<Bank[]> {
-  const banks = await readBanks()
-  return banks
+  return (await readBanks())
     .filter((bank) => !activeOnly || bank.isActive)
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
 }
@@ -94,77 +116,102 @@ export async function findBank(id: string): Promise<Bank | undefined> {
 }
 
 export function createBank(input: NewBank): Promise<Bank> {
-  return serializeWrite(async () => {
-    const banks = await readBanks()
+  return withMysqlTransaction(async (connection) => {
+    const banks = await readBanks(connection)
     if (isDuplicate(banks, input)) throw new BankDuplicateError()
 
-    const now = new Date().toISOString()
-    const bank: Bank = { id: randomUUID(), ...input, createdAt: now, updatedAt: now }
-    bank.isDefaultCouponBank = input.isDefaultCouponBank === true
+    const now = new Date()
+    const bank: Bank = {
+      id: randomUUID(),
+      ...input,
+      isDefaultCouponBank: input.isDefaultCouponBank === true,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    }
     if (bank.isDefaultCouponBank && !bank.isActive) throw new BankDefaultInactiveError()
-    const others = bank.isDefaultCouponBank
-      ? banks.map((other) => ({ ...other, isDefaultCouponBank: false }))
-      : banks
-    await writeJsonArray(banksFilePath, [...others, bank])
+
+    if (bank.isDefaultCouponBank) {
+      await connection.execute(
+        'UPDATE banks SET is_default_coupon_bank = FALSE, updated_at = ? WHERE is_default_coupon_bank = TRUE',
+        [now],
+      )
+    }
+    const encrypted = encryptedAccount(bank.accountNumber)
+    await connection.execute(
+      `INSERT INTO banks
+       (id, bank_name, branch, account_ciphertext, account_nonce, account_auth_tag,
+        account_key_version, ifsc_code, is_active, is_default_coupon_bank, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        bank.id,
+        bank.bankName,
+        bank.branch,
+        encrypted.ciphertext,
+        encrypted.nonce,
+        encrypted.authTag,
+        encrypted.keyVersion,
+        bank.ifscCode,
+        bank.isActive,
+        bank.isDefaultCouponBank === true,
+        now,
+        now,
+      ],
+    )
     return bank
   })
 }
 
 export function updateBank(id: string, update: BankUpdate): Promise<Bank> {
-  return serializeWrite(async () => {
-    const banks = await readBanks()
-    const index = banks.findIndex((bank) => bank.id === id)
-    if (index === -1) throw new BankNotFoundError()
+  return withMysqlTransaction(async (connection) => {
+    const banks = await readBanks(connection)
+    const existing = banks.find((bank) => bank.id === id)
+    if (!existing) throw new BankNotFoundError()
 
-    const updated: Bank = { ...banks[index], ...update, updatedAt: new Date().toISOString() }
+    const updated: Bank = { ...existing, ...update, updatedAt: new Date().toISOString() }
     if (isDuplicate(banks, updated, id)) throw new BankDuplicateError()
-
-    // An inactive bank can never stay the default.
     if (update.isActive === false) updated.isDefaultCouponBank = false
     if (update.isDefaultCouponBank === true && !updated.isActive) {
       throw new BankDefaultInactiveError()
     }
 
-    const next = banks.map((bank, bankIndex) =>
-      bankIndex === index
-        ? updated
-        : update.isDefaultCouponBank === true && bank.isDefaultCouponBank
-          ? { ...bank, isDefaultCouponBank: false, updatedAt: updated.updatedAt }
-          : bank,
+    const updatedAt = new Date(updated.updatedAt)
+    if (update.isDefaultCouponBank === true) {
+      await connection.execute(
+        'UPDATE banks SET is_default_coupon_bank = FALSE, updated_at = ? WHERE is_default_coupon_bank = TRUE AND id <> ?',
+        [updatedAt, id],
+      )
+    }
+    const encrypted = encryptedAccount(updated.accountNumber)
+    await connection.execute(
+      `UPDATE banks SET bank_name = ?, branch = ?, account_ciphertext = ?, account_nonce = ?,
+       account_auth_tag = ?, account_key_version = ?, ifsc_code = ?, is_active = ?,
+       is_default_coupon_bank = ?, updated_at = ? WHERE id = ?`,
+      [
+        updated.bankName,
+        updated.branch,
+        encrypted.ciphertext,
+        encrypted.nonce,
+        encrypted.authTag,
+        encrypted.keyVersion,
+        updated.ifscCode,
+        updated.isActive,
+        updated.isDefaultCouponBank === true,
+        updatedAt,
+        id,
+      ],
     )
-    await writeJsonArray(banksFilePath, next)
     return updated
   })
 }
 
 export function deleteBank(id: string): Promise<void> {
-  return serializeWrite(async () => {
-    const banks = await readBanks()
-    if (!banks.some((bank) => bank.id === id)) throw new BankNotFoundError()
-
-    const transactions = await readJsonArray(
-      couponTransactionsFilePath,
-      (value): value is { bankId?: unknown } => typeof value === 'object' && value !== null,
-      'coupon transactions',
-    )
-    if (transactions.some((transaction) => transaction.bankId === id)) throw new BankInUseError()
-
-    // Bookings keep the bank on their payment record; sales keep it on the transaction.
-    for (const filePath of bookingFilePaths) {
-      const records = await readJsonArray(
-        filePath,
-        (value): value is { bankId?: unknown; payment?: { bankId?: unknown } } =>
-          typeof value === 'object' && value !== null,
-        'transactions',
-      )
-      if (records.some((record) => record.bankId === id || record.payment?.bankId === id)) {
-        throw new BankInUseError()
-      }
+  return withMysqlTransaction(async (connection) => {
+    const [result] = await connection.execute('DELETE FROM banks WHERE id = ?', [id])
+    if (!('affectedRows' in result) || result.affectedRows !== 1) {
+      throw new BankNotFoundError()
     }
-
-    await writeJsonArray(
-      banksFilePath,
-      banks.filter((bank) => bank.id !== id),
-    )
+  }).catch((error: unknown) => {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new BankInUseError()
+    throw error
   })
 }

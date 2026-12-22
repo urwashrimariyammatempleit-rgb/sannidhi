@@ -10,7 +10,8 @@
     "migrate:db": "node dist/scripts/migrateDatabase.js",
     "migrate:json": "node dist/scripts/migrateJsonToMysql.js",
     "preflight:json": "node dist/scripts/preflightJsonMigration.js",
-    "verify:encrypted-data": "node dist/scripts/verifyEncryptedData.js"
+    "verify:encrypted-data": "node dist/scripts/verifyEncryptedData.js",
+    "test:mysql": "tsx --test tests/mysqlMasterRepositories.test.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

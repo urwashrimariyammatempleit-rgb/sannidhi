@@ -701,13 +701,24 @@ async function insertReceiptData(connection: PoolConnection, source: JsonMigrati
           break
         }
         case 'SAL': {
-          await insert(connection, 'INSERT INTO sales_transactions (receipt_id, payment_method, bank_id, taxable_amount, gst_amount) VALUES (?, ?, ?, ?, ?)', [
-            receiptId,
-            requiredString(record, 'paymentMethod', module.file),
-            optionalString(record, 'bankId') ?? null,
-            amount(record, 'taxableAmountRupees', module.file),
-            amount(record, 'gstAmountRupees', module.file),
-          ])
+          const bankAccount = optionalString(record, 'bankAccountNumber')
+          const encryptedBankAccount = bankAccount ? encryptedColumns(bankAccount) : [null, null, null, null]
+          await insert(
+            connection,
+            `INSERT INTO sales_transactions
+             (receipt_id, payment_method, bank_id, bank_name_snapshot, bank_account_ciphertext,
+              bank_account_nonce, bank_account_auth_tag, bank_account_key_version, taxable_amount, gst_amount)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              receiptId,
+              requiredString(record, 'paymentMethod', module.file),
+              optionalString(record, 'bankId') ?? null,
+              optionalString(record, 'bankName') ?? null,
+              ...encryptedBankAccount,
+              amount(record, 'taxableAmountRupees', module.file),
+              amount(record, 'gstAmountRupees', module.file),
+            ],
+          )
           for (const item of requiredArray(record.items, module.file)) {
             await insert(connection,
               `INSERT INTO sales_transaction_items
