@@ -59,6 +59,13 @@ import {
   updateHallFloor,
 } from '../src/services/hallSettingsRepository.js'
 import {
+  createHallBooking,
+  getHallBookedDates,
+  HallBookingConflictError,
+  listHallBookings,
+} from '../src/services/hallBookingRepository.js'
+import { cancelReceipt } from '../src/services/receiptCancellationRepository.js'
+import {
   addNityaSeva,
   editNityaSeva,
   listNityaSevas,
@@ -622,6 +629,91 @@ test('hall floors, halls, and charges are stored in MySQL', { skip: !enabled }, 
     if (hallId) await deleteHall(hallId)
     if (floorId) await deleteHallFloor(floorId)
   }
+})
+
+test('Hall bookings claim slots transactionally and cancellation preserves history while freeing the slot', { skip: !enabled }, async () => {
+  const suffix = randomUUID()
+  const user = (await listUsers())[0]
+  const bank = (await listBanks(true))[0]
+  assert.ok(user)
+  assert.ok(bank)
+  const floor = await createHallFloor({ name: `mysql-booking-floor-${suffix}` })
+  const hall = await createHall({ name: `mysql-booking-hall-${suffix}`, floorId: floor.id })
+  const charge = await createHallCharge({
+    hallId: hall.id,
+    chargeName: `mysql-booking-charge-${suffix}`,
+    amountRupees: 150.25,
+    cgstPercent: 9,
+    sgstPercent: 9,
+  })
+  const bookingDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10)
+  const input = {
+    idempotencyKey: `mysql-hall-${suffix}`,
+    bookingDate,
+    eventName: 'Local integration test',
+    firstName: 'Test',
+    lastName: 'Hall',
+    mobileNumber: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+    city: 'Local test',
+    pincode: '000000',
+    address: 'Local integration test',
+    comments: '',
+    hallIds: [hall.id],
+    paymentMode: 'ONLINE' as const,
+    bankId: bank.id,
+    transactionReference: 'local-test-reference',
+    amountPaidRupees: 50.25,
+  }
+  const first = await createHallBooking(input, user.id)
+  const retry = await createHallBooking(input, user.id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(first.booking.receiptNumber, retry.booking.receiptNumber)
+  assert.equal(first.booking.totalAmountRupees, 177.29)
+  assert.equal(first.booking.paymentStatus, 'PARTIAL')
+  assert.ok((await getHallBookedDates(bookingDate, bookingDate))[bookingDate].includes(hall.id))
+  await assert.rejects(
+    createHallBooking({ ...input, comments: 'different request' }, user.id),
+    HallBookingConflictError,
+  )
+
+  const [snapshotRows] = await getMysqlPool().execute<Array<RowDataPacket & {
+    ciphertext: Buffer | null
+    charge_id: string
+  }>>(
+    `SELECT p.bank_account_ciphertext AS ciphertext, l.charge_id
+     FROM receipt_payments p
+     JOIN hall_booking_lines l ON l.receipt_id = p.receipt_id
+     WHERE p.receipt_id = ?`,
+    [first.booking.id],
+  )
+  assert.equal(snapshotRows[0].charge_id, charge.id)
+  assert.ok(snapshotRows[0].ciphertext)
+  assert.notEqual(snapshotRows[0].ciphertext.toString('utf8'), bank.accountNumber)
+
+  const cancelled = await cancelReceipt('hall', first.booking.id, user.id, 'Local test cancellation')
+  assert.equal(cancelled.status, 'CANCELLED')
+  assert.equal(cancelled.cancelledByUserId, user.id)
+  assert.equal(
+    (await getHallBookedDates(bookingDate, bookingDate))[bookingDate]?.includes(hall.id) ?? false,
+    false,
+  )
+  assert.equal((await listHallBookings()).find((booking) => booking.id === first.booking.id)?.status, 'CANCELLED')
+  await cancelReceipt('hall', first.booking.id, user.id, 'Repeated cancellation')
+  const [events] = await getMysqlPool().execute<Array<RowDataPacket & { event_count: number }>>(
+    'SELECT COUNT(*) AS event_count FROM receipt_cancellation_events WHERE receipt_id = ?',
+    [first.booking.id],
+  )
+  assert.equal(Number(events[0].event_count), 1)
+
+  const competingBookings = await Promise.allSettled([
+    createHallBooking({ ...input, idempotencyKey: `mysql-hall-race-a-${suffix}` }, user.id),
+    createHallBooking({ ...input, idempotencyKey: `mysql-hall-race-b-${suffix}` }, user.id),
+  ])
+  assert.equal(competingBookings.filter((result) => result.status === 'fulfilled').length, 1)
+  const rejected = competingBookings.find((result) => result.status === 'rejected')
+  assert.ok(rejected && rejected.status === 'rejected')
+  assert.ok(rejected.reason instanceof HallBookingConflictError)
 })
 
 test('sales items are created, updated, listed, and deleted in MySQL', { skip: !enabled }, async () => {

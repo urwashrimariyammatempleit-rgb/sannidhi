@@ -1,4 +1,4 @@
-import { readNityaSevaBookings } from './nityaSevaBookingStorage.js'
+import { readNityaSevaBookings } from './nityaSevaBookingRepository.js'
 
 export async function isNityaSevaInBooking(nityaSevaId: string): Promise<boolean> {
   const bookings = await readNityaSevaBookings()

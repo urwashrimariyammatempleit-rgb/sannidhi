@@ -1,10 +1,25 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { serializeMasterWrite } from './masterWriteQueue.js'
+import type { RowDataPacket } from 'mysql2'
+import { withMysqlTransaction } from '../config/mysql.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const dataDirectory = resolve(repositoryDirectory, '../../data')
+type ReceiptType = 'NS' | 'SHW' | 'DO' | 'MR' | 'CP' | 'SAL' | 'HB'
+type ReceiptRow = RowDataPacket & {
+  id: string
+  receipt_number: string
+  status: 'ACTIVE' | 'CANCELLED'
+  cancelled_at: Date | string | null
+  cancelled_by_user_id: string | null
+  cancellation_reason: string | null
+}
+
+const receiptTypes: Record<string, ReceiptType> = {
+  nitya: 'NS',
+  shashwatha: 'SHW',
+  donation: 'DO',
+  miscellaneous: 'MR',
+  coupons: 'CP',
+  sales: 'SAL',
+  hall: 'HB',
+}
 
 export class ReceiptCancellationError extends Error {
   constructor(message: string) {
@@ -13,39 +28,21 @@ export class ReceiptCancellationError extends Error {
   }
 }
 
-const moduleFiles: Record<string, string> = {
-  nitya: 'nitya-seva-bookings.json',
-  shashwatha: 'shashwatha-seva-bookings.json',
-  donation: 'donation-transactions.json',
-  miscellaneous: 'miscellaneous-receipts.json',
-  coupons: 'coupon-transactions.json',
-  sales: 'sales-transactions.json',
-  hall: 'hall-bookings.json',
+function asIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid receipt cancellation date.')
+  return date.toISOString()
 }
 
-async function readRecords(fileName: string): Promise<Array<Record<string, unknown>>> {
-  const path = resolve(dataDirectory, fileName)
-  let contents: string
-  try {
-    contents = await readFile(path, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
+function cancellationResult(row: ReceiptRow): Record<string, unknown> {
+  return {
+    id: row.id,
+    receiptNumber: row.receipt_number,
+    status: row.status,
+    ...(row.cancelled_at ? { cancelledAt: asIsoString(row.cancelled_at) } : {}),
+    ...(row.cancelled_by_user_id ? { cancelledByUserId: row.cancelled_by_user_id } : {}),
+    ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
   }
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed)) throw new ReceiptCancellationError('Receipt data is invalid.')
-  return parsed as Array<Record<string, unknown>>
-}
-
-async function writeRecords(fileName: string, records: Array<Record<string, unknown>>): Promise<void> {
-  const path = resolve(dataDirectory, fileName)
-  await mkdir(dirname(path), { recursive: true })
-  const temporaryPath = `${path}.cancel.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(records, null, 2)}\n`, {
-    encoding: 'utf8',
-    flag: 'w',
-  })
-  await rename(temporaryPath, path)
 }
 
 export async function cancelReceipt(
@@ -54,26 +51,47 @@ export async function cancelReceipt(
   cancelledByUserId: string,
   reason: string,
 ): Promise<Record<string, unknown>> {
-  const fileName = moduleFiles[module]
-  if (!fileName) throw new ReceiptCancellationError('Unknown receipt module.')
+  const receiptType = receiptTypes[module]
+  if (!receiptType) throw new ReceiptCancellationError('Unknown receipt module.')
   if (!receiptId) throw new ReceiptCancellationError('A valid receipt ID is required.')
+  if (reason.length > 1000) throw new ReceiptCancellationError('Cancellation reason cannot exceed 1000 characters.')
 
-  return serializeMasterWrite(async () => {
-    const records = await readRecords(fileName)
-    const index = records.findIndex((record) => record.id === receiptId)
-    if (index === -1) throw new ReceiptCancellationError('Receipt not found.')
-    const existingStatus = records[index].status
-    if (existingStatus === 'CANCELLED') return records[index]
-    const now = new Date().toISOString()
-    const cancelled = {
-      ...records[index],
-      status: 'CANCELLED',
-      cancelledAt: now,
-      cancelledByUserId,
-      cancellationReason: reason.trim() || 'Cancelled from ERP report',
+  return withMysqlTransaction(async (connection) => {
+    const [rows] = await connection.execute<ReceiptRow[]>(
+      `SELECT id, receipt_number, status, cancelled_at, cancelled_by_user_id,
+         cancellation_reason FROM financial_receipts
+       WHERE id = ? AND receipt_type = ? FOR UPDATE`,
+      [receiptId, receiptType],
+    )
+    const receipt = rows[0]
+    if (!receipt) throw new ReceiptCancellationError('Receipt not found.')
+    if (receipt.status === 'CANCELLED') return cancellationResult(receipt)
+
+    const cancelledAt = new Date()
+    const cancellationReason = reason.trim() || 'Cancelled from ERP report'
+    await connection.execute(
+      `UPDATE financial_receipts SET status = 'CANCELLED', cancelled_at = ?,
+       cancelled_by_user_id = ?, cancellation_reason = ?
+       WHERE id = ? AND status = 'ACTIVE'`,
+      [cancelledAt, cancelledByUserId, cancellationReason, receiptId],
+    )
+    await connection.execute(
+      `INSERT INTO receipt_cancellation_events
+       (receipt_id, cancelled_by_user_id, cancelled_at, reason) VALUES (?, ?, ?, ?)`,
+      [receiptId, cancelledByUserId, cancelledAt, cancellationReason],
+    )
+    if (receiptType === 'HB') {
+      await connection.execute(
+        'DELETE FROM hall_booking_slot_claims WHERE receipt_id = ?',
+        [receiptId],
+      )
     }
-    records[index] = cancelled
-    await writeRecords(fileName, records)
-    return cancelled
+    return cancellationResult({
+      ...receipt,
+      status: 'CANCELLED',
+      cancelled_at: cancelledAt,
+      cancelled_by_user_id: cancelledByUserId,
+      cancellation_reason: cancellationReason,
+    })
   })
 }

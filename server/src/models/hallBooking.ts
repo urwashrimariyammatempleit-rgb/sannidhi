@@ -25,6 +25,10 @@ export type HallBookingLine = {
 
 export type HallBooking = {
   id: string
+  status?: 'ACTIVE' | 'CANCELLED'
+  cancelledAt?: string
+  cancelledByUserId?: string
+  cancellationReason?: string
   receiptNumber: string
   bookingDate: string
   eventName: string
