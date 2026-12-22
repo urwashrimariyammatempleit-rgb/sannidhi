@@ -6,11 +6,16 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "migrate:db": "node dist/scripts/migrateDatabase.js",
+    "migrate:json": "node dist/scripts/migrateJsonToMysql.js",
+    "preflight:json": "node dist/scripts/preflightJsonMigration.js",
+    "verify:encrypted-data": "node dist/scripts/verifyEncryptedData.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "mysql2": "^3.14.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
