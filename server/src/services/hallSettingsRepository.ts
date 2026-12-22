@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type {
   Hall,
   HallCharge,
@@ -10,13 +9,33 @@ import type {
   NewHallCharge,
   NewHallFloor,
 } from '../models/hallSettings.js'
-import { serializeMasterWrite } from './masterWriteQueue.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const dataDirectory = resolve(repositoryDirectory, '../../data')
-const floorsPath = resolve(dataDirectory, 'hall-floors.json')
-const hallsPath = resolve(dataDirectory, 'hall-halls.json')
-const chargesPath = resolve(dataDirectory, 'hall-charges.json')
+type HallFloorRow = RowDataPacket & {
+  id: string
+  name: string
+  created_at: Date | string
+  updated_at: Date | string
+}
+type HallRow = RowDataPacket & {
+  id: string
+  name: string
+  floor_id: string
+  floor_name_snapshot: string
+  created_at: Date | string
+  updated_at: Date | string
+}
+type HallChargeRow = RowDataPacket & {
+  id: string
+  hall_id: string
+  hall_name_snapshot: string
+  charge_name: string
+  amount: string | number
+  cgst_percent: string | number
+  sgst_percent: string | number
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class HallSettingsValidationError extends Error {
   constructor(message: string) {
@@ -60,65 +79,15 @@ export class HallSettingsInUseError extends Error {
   }
 }
 
-async function readJson<T>(path: string, isValid: (value: unknown) => value is T[]): Promise<T[]> {
-  let contents: string
-  try {
-    contents = await readFile(path, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
-  }
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed) || !isValid(parsed)) {
-    throw new Error(`The hall settings data file ${path} has an invalid format.`)
-  }
-  return parsed
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
-async function writeJson<T>(path: string, records: T[]): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const temporaryPath = `${path}.${randomUUID()}.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(records, null, 2)}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-  })
-  await rename(temporaryPath, path)
-}
-
-function isFloor(value: unknown): value is HallFloor {
-  if (typeof value !== 'object' || value === null) return false
-  const record = value as Record<string, unknown>
-  return typeof record.id === 'string' &&
-    typeof record.name === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-}
-
-function isHall(value: unknown): value is Hall {
-  if (typeof value !== 'object' || value === null) return false
-  const record = value as Record<string, unknown>
-  return typeof record.id === 'string' &&
-    typeof record.name === 'string' &&
-    typeof record.floorId === 'string' &&
-    typeof record.floorName === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-}
-
-function isCharge(value: unknown): value is HallCharge {
-  if (typeof value !== 'object' || value === null) return false
-  const record = value as Record<string, unknown>
-  return typeof record.id === 'string' &&
-    typeof record.hallId === 'string' &&
-    typeof record.hallName === 'string' &&
-    typeof record.chargeName === 'string' &&
-    typeof record.amountRupees === 'number' &&
-    (record.cgstPercent === undefined ||
-      (typeof record.cgstPercent === 'number' && Number.isFinite(record.cgstPercent))) &&
-    (record.sgstPercent === undefined ||
-      (typeof record.sgstPercent === 'number' && Number.isFinite(record.sgstPercent))) &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid hall settings date.')
+  return date.toISOString()
 }
 
 function nameKey(name: string): string {
@@ -134,245 +103,330 @@ function normalizedName(value: unknown, label: string): string {
   return name
 }
 
+function normalizedAmount(value: unknown): number {
+  const amount = Number(value)
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new HallSettingsValidationError('Charge amount must be a non-negative number.')
+  }
+  return Math.round(amount * 100) / 100
+}
+
+function normalizedPercent(value: unknown): number {
+  const percent = Number(value)
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+    throw new HallSettingsValidationError('CGST and SGST must be percentages from 0 to 100.')
+  }
+  return Math.round(percent * 100) / 100
+}
+
+async function readFloors(connection?: PoolConnection): Promise<HallFloor[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<HallFloorRow[]>(
+    'SELECT id, name, created_at, updated_at FROM hall_floors',
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }))
+}
+
+async function readHalls(connection?: PoolConnection): Promise<Hall[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<HallRow[]>(
+    'SELECT id, name, floor_id, floor_name_snapshot, created_at, updated_at FROM halls',
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    floorId: row.floor_id,
+    floorName: row.floor_name_snapshot,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }))
+}
+
+async function readCharges(connection?: PoolConnection): Promise<HallCharge[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<HallChargeRow[]>(
+    `SELECT id, hall_id, hall_name_snapshot, charge_name, amount, cgst_percent, sgst_percent,
+       created_at, updated_at FROM hall_charges`,
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    hallId: row.hall_id,
+    hallName: row.hall_name_snapshot,
+    chargeName: row.charge_name,
+    amountRupees: Number(row.amount),
+    cgstPercent: Number(row.cgst_percent),
+    sgstPercent: Number(row.sgst_percent),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }))
+}
+
 export async function listHallFloors(): Promise<HallFloor[]> {
-  const records = await readJson(floorsPath, (value): value is HallFloor[] =>
-    Array.isArray(value) && value.every(isFloor))
-  return records.sort((left, right) => left.name.localeCompare(right.name))
+  return (await readFloors()).sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export async function createHallFloor(input: NewHallFloor): Promise<HallFloor> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const name = normalizedName(input.name, 'Floor name')
-    const records = await listHallFloors()
-    if (records.some((record) => nameKey(record.name) === nameKey(name))) {
+    const floors = await readFloors(connection)
+    if (floors.some((floor) => nameKey(floor.name) === nameKey(name))) {
       throw new HallSettingsDuplicateError('A floor with this name already exists.')
     }
-    const now = new Date().toISOString()
-    const record: HallFloor = { id: randomUUID(), name, createdAt: now, updatedAt: now }
-    await writeJson(floorsPath, [...records, record])
-    return record
+    const now = new Date()
+    const floor: HallFloor = { id: randomUUID(), name, createdAt: now.toISOString(), updatedAt: now.toISOString() }
+    try {
+      await connection.execute(
+        'INSERT INTO hall_floors (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        [floor.id, floor.name, now, now],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new HallSettingsDuplicateError('A floor with this name already exists.')
+      throw error
+    }
+    return floor
   })
 }
 
 export async function updateHallFloor(id: string, input: NewHallFloor): Promise<HallFloor> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const name = normalizedName(input.name, 'Floor name')
-    const records = await listHallFloors()
-    const index = records.findIndex((record) => record.id === id)
-    if (index === -1) throw new HallFloorNotFoundError()
-    if (records.some((record) => record.id !== id && nameKey(record.name) === nameKey(name))) {
+    const floors = await readFloors(connection)
+    const existing = floors.find((floor) => floor.id === id)
+    if (!existing) throw new HallFloorNotFoundError()
+    if (floors.some((floor) => floor.id !== id && nameKey(floor.name) === nameKey(name))) {
       throw new HallSettingsDuplicateError('A floor with this name already exists.')
     }
-    const updated: HallFloor = { ...records[index], name, updatedAt: new Date().toISOString() }
-    records[index] = updated
-    await writeJson(floorsPath, records)
-
-    const halls = await listHalls()
-    await writeJson(hallsPath, halls.map((hall) =>
-      hall.floorId === id ? { ...hall, floorName: name, updatedAt: updated.updatedAt } : hall,
-    ))
-    return updated
+    const updatedAt = new Date()
+    try {
+      await connection.execute('UPDATE hall_floors SET name = ?, updated_at = ? WHERE id = ?', [name, updatedAt, id])
+      await connection.execute(
+        'UPDATE halls SET floor_name_snapshot = ?, updated_at = ? WHERE floor_id = ?',
+        [name, updatedAt, id],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new HallSettingsDuplicateError('A floor with this name already exists.')
+      throw error
+    }
+    return { ...existing, name, updatedAt: updatedAt.toISOString() }
   })
 }
 
 export async function deleteHallFloor(id: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const halls = await listHalls()
+  return withMysqlTransaction(async (connection) => {
+    const floors = await readFloors(connection)
+    if (!floors.some((floor) => floor.id === id)) throw new HallFloorNotFoundError()
+    const halls = await readHalls(connection)
     if (halls.some((hall) => hall.floorId === id)) {
       throw new HallSettingsInUseError('This floor cannot be deleted because halls are assigned to it.')
     }
-    const records = await listHallFloors()
-    if (!records.some((record) => record.id === id)) throw new HallFloorNotFoundError()
-    await writeJson(floorsPath, records.filter((record) => record.id !== id))
+    try {
+      await connection.execute('DELETE FROM hall_floors WHERE id = ?', [id])
+    } catch (error) {
+      if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') {
+        throw new HallSettingsInUseError('This floor cannot be deleted because halls are assigned to it.')
+      }
+      throw error
+    }
   })
 }
 
 export async function listHalls(): Promise<Hall[]> {
-  const records = await readJson(hallsPath, (value): value is Hall[] =>
-    Array.isArray(value) && value.every(isHall))
-  return records.sort((left, right) => left.name.localeCompare(right.name))
+  return (await readHalls()).sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export async function createHall(input: NewHall): Promise<Hall> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const name = normalizedName(input.name, 'Hall name')
     if (typeof input.floorId !== 'string' || !input.floorId) {
       throw new HallSettingsValidationError('Select a floor.')
     }
-    const floors = await listHallFloors()
-    const floor = floors.find((record) => record.id === input.floorId)
+    const floor = (await readFloors(connection)).find((record) => record.id === input.floorId)
     if (!floor) throw new HallFloorNotFoundError()
-    const records = await listHalls()
-    if (records.some((record) => nameKey(record.name) === nameKey(name))) {
+    const halls = await readHalls(connection)
+    if (halls.some((hall) => nameKey(hall.name) === nameKey(name))) {
       throw new HallSettingsDuplicateError('A hall with this name already exists.')
     }
-    const now = new Date().toISOString()
-    const record: Hall = {
+    const now = new Date()
+    const hall: Hall = {
       id: randomUUID(),
       name,
       floorId: floor.id,
       floorName: floor.name,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     }
-    await writeJson(hallsPath, [...records, record])
-    return record
+    try {
+      await connection.execute(
+        'INSERT INTO halls (id, name, floor_id, floor_name_snapshot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [hall.id, hall.name, hall.floorId, hall.floorName, now, now],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new HallSettingsDuplicateError('A hall with this name already exists.')
+      if (errorCode(error) === 'ER_NO_REFERENCED_ROW_2') throw new HallFloorNotFoundError()
+      throw error
+    }
+    return hall
   })
 }
 
 export async function updateHall(id: string, input: NewHall): Promise<Hall> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const name = normalizedName(input.name, 'Hall name')
-    const floors = await listHallFloors()
+    const floors = await readFloors(connection)
     const floor = floors.find((record) => record.id === input.floorId)
     if (!floor) throw new HallFloorNotFoundError()
-    const records = await listHalls()
-    const index = records.findIndex((record) => record.id === id)
-    if (index === -1) throw new HallNotFoundError()
-    if (records.some((record) => record.id !== id && nameKey(record.name) === nameKey(name))) {
+    const halls = await readHalls(connection)
+    const existing = halls.find((hall) => hall.id === id)
+    if (!existing) throw new HallNotFoundError()
+    if (halls.some((hall) => hall.id !== id && nameKey(hall.name) === nameKey(name))) {
       throw new HallSettingsDuplicateError('A hall with this name already exists.')
     }
-    const updated: Hall = {
-      ...records[index],
-      name,
-      floorId: floor.id,
-      floorName: floor.name,
-      updatedAt: new Date().toISOString(),
+    const updatedAt = new Date()
+    try {
+      await connection.execute(
+        'UPDATE halls SET name = ?, floor_id = ?, floor_name_snapshot = ?, updated_at = ? WHERE id = ?',
+        [name, floor.id, floor.name, updatedAt, id],
+      )
+      await connection.execute(
+        'UPDATE hall_charges SET hall_name_snapshot = ?, updated_at = ? WHERE hall_id = ?',
+        [name, updatedAt, id],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new HallSettingsDuplicateError('A hall with this name already exists.')
+      throw error
     }
-    records[index] = updated
-    await writeJson(hallsPath, records)
-    const charges = await listHallCharges()
-    await writeJson(chargesPath, charges.map((charge) =>
-      charge.hallId === id
-        ? { ...charge, hallName: name, updatedAt: updated.updatedAt }
-        : charge,
-    ))
-    return updated
+    return { ...existing, name, floorId: floor.id, floorName: floor.name, updatedAt: updatedAt.toISOString() }
   })
 }
 
 export async function deleteHall(id: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const charges = await listHallCharges()
-    if (charges.some((charge) => charge.hallId === id)) {
+  return withMysqlTransaction(async (connection) => {
+    const halls = await readHalls(connection)
+    if (!halls.some((hall) => hall.id === id)) throw new HallNotFoundError()
+    if ((await readCharges(connection)).some((charge) => charge.hallId === id)) {
       throw new HallSettingsInUseError('This hall cannot be deleted because charges are configured for it.')
     }
-    const records = await listHalls()
-    if (!records.some((record) => record.id === id)) throw new HallNotFoundError()
-    await writeJson(hallsPath, records.filter((record) => record.id !== id))
+    try {
+      await connection.execute('DELETE FROM halls WHERE id = ?', [id])
+    } catch (error) {
+      if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') {
+        throw new HallSettingsInUseError('This hall has booking history and cannot be deleted.')
+      }
+      throw error
+    }
   })
 }
 
 export async function listHallCharges(): Promise<HallCharge[]> {
-  const records = await readJson(chargesPath, (value): value is HallCharge[] =>
-    Array.isArray(value) && value.every(isCharge))
-  const normalized = records.map((record) => ({
-    ...record,
-    cgstPercent: record.cgstPercent ?? 0,
-    sgstPercent: record.sgstPercent ?? 0,
-  }))
-  return normalized.sort((left, right) =>
+  return (await readCharges()).sort((left, right) =>
     `${left.hallName}-${left.chargeName}`.localeCompare(`${right.hallName}-${right.chargeName}`),
   )
 }
 
 export async function createHallCharge(input: NewHallCharge): Promise<HallCharge> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const chargeName = normalizedName(input.chargeName, 'Charge name')
-    const amount = Number(input.amountRupees)
-    if (!Number.isFinite(amount) || amount < 0) {
-      throw new HallSettingsValidationError('Charge amount must be a non-negative number.')
-    }
-    const cgstPercent = Number(input.cgstPercent)
-    const sgstPercent = Number(input.sgstPercent)
-    if (
-      !Number.isFinite(cgstPercent) ||
-      cgstPercent < 0 ||
-      cgstPercent > 100 ||
-      !Number.isFinite(sgstPercent) ||
-      sgstPercent < 0 ||
-      sgstPercent > 100
-    ) {
-      throw new HallSettingsValidationError('CGST and SGST must be percentages from 0 to 100.')
-    }
-    const halls = await listHalls()
-    const hall = halls.find((record) => record.id === input.hallId)
+    const amount = normalizedAmount(input.amountRupees)
+    const cgstPercent = normalizedPercent(input.cgstPercent)
+    const sgstPercent = normalizedPercent(input.sgstPercent)
+    const hall = (await readHalls(connection)).find((record) => record.id === input.hallId)
     if (!hall) throw new HallNotFoundError()
-    const records = await listHallCharges()
-    if (records.some((record) =>
-      record.hallId === hall.id && nameKey(record.chargeName) === nameKey(chargeName),
+    const charges = await readCharges(connection)
+    if (charges.some((charge) =>
+      charge.hallId === hall.id && nameKey(charge.chargeName) === nameKey(chargeName),
     )) {
       throw new HallSettingsDuplicateError('This charge is already configured for the hall.')
     }
-    const now = new Date().toISOString()
-    const record: HallCharge = {
+    const now = new Date()
+    const charge: HallCharge = {
       id: randomUUID(),
       hallId: hall.id,
       hallName: hall.name,
       chargeName,
-      amountRupees: Math.round(amount * 100) / 100,
-      cgstPercent: Math.round(cgstPercent * 100) / 100,
-      sgstPercent: Math.round(sgstPercent * 100) / 100,
-      createdAt: now,
-      updatedAt: now,
+      amountRupees: amount,
+      cgstPercent,
+      sgstPercent,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     }
-    await writeJson(chargesPath, [...records, record])
-    return record
+    try {
+      await connection.execute(
+        `INSERT INTO hall_charges
+         (id, hall_id, hall_name_snapshot, charge_name, amount, cgst_percent, sgst_percent, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [charge.id, hall.id, hall.name, chargeName, amount.toFixed(2), cgstPercent.toFixed(2), sgstPercent.toFixed(2), now, now],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') {
+        throw new HallSettingsDuplicateError('This charge is already configured for the hall.')
+      }
+      throw error
+    }
+    return charge
   })
 }
 
 export async function updateHallCharge(id: string, input: NewHallCharge): Promise<HallCharge> {
-  return serializeMasterWrite(async () => {
+  return withMysqlTransaction(async (connection) => {
     const chargeName = normalizedName(input.chargeName, 'Charge name')
-    const amount = Number(input.amountRupees)
-    if (!Number.isFinite(amount) || amount < 0) {
-      throw new HallSettingsValidationError('Charge amount must be a non-negative number.')
-    }
-    const cgstPercent = Number(input.cgstPercent)
-    const sgstPercent = Number(input.sgstPercent)
-    if (
-      !Number.isFinite(cgstPercent) ||
-      cgstPercent < 0 ||
-      cgstPercent > 100 ||
-      !Number.isFinite(sgstPercent) ||
-      sgstPercent < 0 ||
-      sgstPercent > 100
-    ) {
-      throw new HallSettingsValidationError('CGST and SGST must be percentages from 0 to 100.')
-    }
-    const halls = await listHalls()
-    const hall = halls.find((record) => record.id === input.hallId)
+    const amount = normalizedAmount(input.amountRupees)
+    const cgstPercent = normalizedPercent(input.cgstPercent)
+    const sgstPercent = normalizedPercent(input.sgstPercent)
+    const hall = (await readHalls(connection)).find((record) => record.id === input.hallId)
     if (!hall) throw new HallNotFoundError()
-    const records = await listHallCharges()
-    const index = records.findIndex((record) => record.id === id)
-    if (index === -1) throw new HallChargeNotFoundError()
-    if (records.some((record) =>
-      record.id !== id &&
-      record.hallId === hall.id &&
-      nameKey(record.chargeName) === nameKey(chargeName),
+    const charges = await readCharges(connection)
+    const existing = charges.find((charge) => charge.id === id)
+    if (!existing) throw new HallChargeNotFoundError()
+    if (charges.some((charge) =>
+      charge.id !== id &&
+      charge.hallId === hall.id &&
+      nameKey(charge.chargeName) === nameKey(chargeName),
     )) {
       throw new HallSettingsDuplicateError('This charge is already configured for the hall.')
     }
-    const updated: HallCharge = {
-      ...records[index],
+    const updatedAt = new Date()
+    try {
+      await connection.execute(
+        `UPDATE hall_charges SET hall_id = ?, hall_name_snapshot = ?, charge_name = ?,
+         amount = ?, cgst_percent = ?, sgst_percent = ?, updated_at = ? WHERE id = ?`,
+        [hall.id, hall.name, chargeName, amount.toFixed(2), cgstPercent.toFixed(2), sgstPercent.toFixed(2), updatedAt, id],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') {
+        throw new HallSettingsDuplicateError('This charge is already configured for the hall.')
+      }
+      if (errorCode(error) === 'ER_NO_REFERENCED_ROW_2') throw new HallNotFoundError()
+      throw error
+    }
+    return {
+      ...existing,
       hallId: hall.id,
       hallName: hall.name,
       chargeName,
-      amountRupees: Math.round(amount * 100) / 100,
-      cgstPercent: Math.round(cgstPercent * 100) / 100,
-      sgstPercent: Math.round(sgstPercent * 100) / 100,
-      updatedAt: new Date().toISOString(),
+      amountRupees: amount,
+      cgstPercent,
+      sgstPercent,
+      updatedAt: updatedAt.toISOString(),
     }
-    records[index] = updated
-    await writeJson(chargesPath, records)
-    return updated
   })
 }
 
 export async function deleteHallCharge(id: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const records = await listHallCharges()
-    if (!records.some((record) => record.id === id)) throw new HallChargeNotFoundError()
-    await writeJson(chargesPath, records.filter((record) => record.id !== id))
+  return withMysqlTransaction(async (connection) => {
+    const charges = await readCharges(connection)
+    if (!charges.some((charge) => charge.id === id)) throw new HallChargeNotFoundError()
+    try {
+      await connection.execute('DELETE FROM hall_charges WHERE id = ?', [id])
+    } catch (error) {
+      if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') {
+        throw new HallSettingsInUseError('This hall charge has booking history and cannot be deleted.')
+      }
+      throw error
+    }
   })
 }

@@ -3,6 +3,7 @@ import {
   CouponDeityNotFoundError,
   CouponDuplicateNameError,
   CouponFunctionKeyConflictError,
+  CouponGroupDuplicateNameError,
   CouponGroupInUseError,
   CouponGroupNotFoundError,
   CouponInUseError,
@@ -38,6 +39,7 @@ import { NityaSevaValidationError } from '../validators/nityaSevaValidator.js'
 import { ShashwathaSevaValidationError } from '../validators/shashwathaSevaValidator.js'
 import {
   NamedMasterDuplicateNameError,
+  NamedMasterInUseError,
   NamedMasterNotFoundError,
 } from '../services/namedMasterRepository.js'
 import { NamedMasterValidationError } from '../validators/namedMasterValidator.js'
@@ -240,6 +242,7 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, nex
   if (
     error instanceof CouponFunctionKeyConflictError ||
     error instanceof CouponDuplicateNameError ||
+    error instanceof CouponGroupDuplicateNameError ||
     error instanceof CouponSerialPrefixConflictError ||
     error instanceof CouponInUseError
   ) {
@@ -347,7 +350,7 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, nex
     return
   }
 
-  if (error instanceof NamedMasterDuplicateNameError) {
+  if (error instanceof NamedMasterDuplicateNameError || error instanceof NamedMasterInUseError) {
     response.status(409).json({ error: error.message })
     return
   }

@@ -5,11 +5,76 @@ import { after, test } from 'node:test'
 import { closeMysqlPool, getMysqlPool, withMysqlTransaction } from '../src/config/mysql.js'
 import { listBanks } from '../src/services/bankRepository.js'
 import {
+  addDeity,
+  editDeity,
+  listDeities,
+  removeDeity,
+} from '../src/services/deityRepository.js'
+import {
+  addCoupon,
+  addCouponGroup,
+  editCoupon,
+  editCouponGroup,
+  listCouponGroups,
+  listCoupons,
+  removeCoupon,
+  removeCouponGroup,
+} from '../src/services/couponRepository.js'
+import {
+  cancelCouponTransaction,
+  createCouponTransaction,
+  listCouponTransactions,
+  CouponTransactionConflictError,
+} from '../src/services/couponTransactionRepository.js'
+import {
+  addDonationType,
+  editDonationType,
+  listDonationTypes,
+  removeDonationType,
+} from '../src/services/donationTypeRepository.js'
+import {
+  createHall,
+  createHallCharge,
+  createHallFloor,
+  deleteHall,
+  deleteHallCharge,
+  deleteHallFloor,
+  listHalls,
+  listHallCharges,
+  listHallFloors,
+  updateHall,
+  updateHallCharge,
+  updateHallFloor,
+} from '../src/services/hallSettingsRepository.js'
+import {
+  addNityaSeva,
+  editNityaSeva,
+  listNityaSevas,
+  removeNityaSeva,
+} from '../src/services/nityaSevaRepository.js'
+import { miscellaneousReceiptItemsRepository } from '../src/services/namedMasterRepository.js'
+import {
   createSalesItem,
   deleteSalesItem,
   listSalesItems,
   updateSalesItem,
 } from '../src/services/salesItemRepository.js'
+import {
+  addShashwathaSeva,
+  editShashwathaSeva,
+  listShashwathaSevas,
+  removeShashwathaSeva,
+} from '../src/services/shashwathaSevaRepository.js'
+import {
+  createUser,
+  deleteUser,
+  getSessionUserByToken,
+  listPermissions,
+  listUsers,
+  login,
+  savePermission,
+  updateUser,
+} from '../src/services/userRepository.js'
 import {
   createSalesTransaction,
   SalesTransactionConflictError,
@@ -29,6 +94,324 @@ test('encrypted bank accounts can be read through the MySQL repository', { skip:
   const banks = await listBanks()
   assert.ok(banks.length > 0)
   assert.ok(banks.every((bank) => bank.accountNumber.length > 0))
+})
+
+test('deities are created, updated, listed, and removed in MySQL', { skip: !enabled }, async () => {
+  const name = `mysql-repository-test-${randomUUID()}`
+  let deityId: string | undefined
+  try {
+    const created = await addDeity({ name })
+    deityId = created.id
+    assert.ok((await listDeities()).some((deity) => deity.id === created.id))
+    const updated = await editDeity(created.id, { name: `${name}-updated` })
+    assert.equal(updated.name, `${name}-updated`)
+    await removeDeity(created.id)
+    deityId = undefined
+    assert.equal((await listDeities()).some((deity) => deity.id === created.id), false)
+  } finally {
+    if (deityId) await removeDeity(deityId)
+  }
+})
+
+test('coupon groups and coupons are created, updated, listed, and removed in MySQL', { skip: !enabled }, async () => {
+  const suffix = randomUUID()
+  let deityId: string | undefined
+  let groupId: string | undefined
+  let couponId: string | undefined
+  try {
+    const deity = await addDeity({ name: `mysql-coupon-deity-${suffix}` })
+    deityId = deity.id
+    const group = await addCouponGroup({ name: `mysql-coupon-group-${suffix}` })
+    groupId = group.id
+    assert.ok((await listCouponGroups()).some((record) => record.id === group.id))
+    const updatedGroup = await editCouponGroup(group.id, { name: `mysql-coupon-group-updated-${suffix}` })
+    assert.equal(updatedGroup.name, `mysql-coupon-group-updated-${suffix}`)
+
+    const prefix = `C${Math.floor(10000 + Math.random() * 80000)}`
+    const coupon = await addCoupon({
+      serialPrefix: prefix,
+      nameKn: `mysql-coupon-${suffix}`,
+      deityId: deity.id,
+      functionKey: null,
+      bhatSevaPaymentRupees: 0,
+      rateRupees: 18.5,
+      isActive: true,
+    })
+    couponId = coupon.id
+    assert.ok((await listCoupons()).some((record) => record.id === coupon.id))
+    const updatedCoupon = await editCoupon(coupon.id, {
+      groupId: group.id,
+      rateRupees: 25,
+    })
+    assert.equal(updatedCoupon.groupId, group.id)
+    assert.equal(updatedCoupon.rateRupees, 25)
+
+    await removeCoupon(coupon.id)
+    couponId = undefined
+    await removeCouponGroup(group.id)
+    groupId = undefined
+    await removeDeity(deity.id)
+    deityId = undefined
+  } finally {
+    if (couponId) await removeCoupon(couponId)
+    if (groupId) await removeCouponGroup(groupId)
+    if (deityId) await removeDeity(deityId)
+  }
+})
+
+test('coupon billing is atomic, idempotent, cancellable, and records receipt history', { skip: !enabled }, async () => {
+  const coupon = (await listCoupons()).find((record) => record.isActive)
+  assert.ok(coupon)
+  const [users] = await getMysqlPool().execute<Array<RowDataPacket & { id: string }>>(
+    'SELECT id FROM users ORDER BY id LIMIT 1',
+  )
+  assert.ok(users[0])
+  const input = {
+    idempotencyKey: `mysql-coupon-${randomUUID()}`,
+    paymentMethod: 'cash' as const,
+    bankId: null,
+    items: [{ couponId: coupon.id, quantity: 2 }],
+  }
+  const first = await createCouponTransaction(input, users[0].id)
+  const retry = await createCouponTransaction(input, users[0].id)
+  assert.equal(first.created, true)
+  assert.equal(retry.created, false)
+  assert.equal(retry.transaction.receiptNumber, first.transaction.receiptNumber)
+  assert.equal(first.transaction.items[0].couponNumbers?.length, 2)
+  await assert.rejects(
+    createCouponTransaction({ ...input, items: [{ couponId: coupon.id, quantity: 3 }] }, users[0].id),
+    CouponTransactionConflictError,
+  )
+  const cancelled = await cancelCouponTransaction(
+    first.transaction.id,
+    users[0].id,
+    'Integration test cancellation',
+  )
+  assert.equal(cancelled.status, 'CANCELLED')
+  assert.equal(cancelled.cancelledByUserId, users[0].id)
+  assert.equal(cancelled.cancellationReason, 'Integration test cancellation')
+  assert.ok((await listCouponTransactions()).some((record) => record.id === cancelled.id))
+})
+
+test('UPI coupon receipts store bank account snapshots encrypted', { skip: !enabled }, async () => {
+  const bank = (await listBanks(true))[0]
+  const coupon = (await listCoupons()).find((record) => record.isActive)
+  assert.ok(bank)
+  assert.ok(coupon)
+  const transaction = await createCouponTransaction({
+    idempotencyKey: `mysql-coupon-upi-${randomUUID()}`,
+    paymentMethod: 'upi',
+    bankId: bank.id,
+    items: [{ couponId: coupon.id, quantity: 1 }],
+  })
+  assert.equal(transaction.transaction.bankId, bank.id)
+  assert.equal(transaction.transaction.bankName, `${bank.bankName} – ${bank.branch}`)
+  assert.equal(transaction.transaction.bankAccountNumber, bank.accountNumber)
+})
+
+test('users and permissions are persisted in MySQL and authenticate with signed sessions', { skip: !enabled }, async () => {
+  const username = `mysql-user-${randomUUID()}`
+  const password = `test-password-${randomUUID()}`
+  let userId: string | undefined
+  try {
+    const created = await createUser({
+      name: 'MySQL Test User',
+      mobile: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+      username,
+      password,
+    })
+    userId = created.id
+    assert.ok((await listUsers()).some((user) => user.id === created.id))
+
+    const permission = await savePermission({
+      userId: created.id,
+      roles: ['COUNTER_USER'],
+      moduleKeys: ['reports'],
+    })
+    assert.deepEqual(permission.roles, ['COUNTER_USER'])
+    assert.ok((await listPermissions()).some((entry) => entry.userId === created.id))
+
+    const updated = await updateUser(created.id, {
+      name: 'Updated MySQL Test User',
+      mobile: created.mobile,
+      username: created.username,
+    })
+    assert.equal(updated.name, 'Updated MySQL Test User')
+    const session = await login(username.toUpperCase(), password)
+    assert.equal(session.user.id, created.id)
+    assert.equal((await getSessionUserByToken(session.token))?.id, created.id)
+
+    await deleteUser(created.id, 'test-actor-id')
+    userId = undefined
+    assert.equal((await listUsers()).some((user) => user.id === created.id), false)
+  } finally {
+    if (userId) await deleteUser(userId, 'test-actor-id')
+  }
+})
+
+test('donation types are created, updated, listed, and removed in MySQL', { skip: !enabled }, async () => {
+  const donationType = `mysql-test-${randomUUID()}`
+  let donationTypeId: string | undefined
+  try {
+    const created = await addDonationType({
+      donationType,
+      amount: 125.5,
+      isCorpusFund: false,
+      ledgerName: 'Test ledger',
+      linkWithInventory: false,
+    })
+    donationTypeId = created.id
+    assert.ok((await listDonationTypes()).some((record) => record.id === created.id))
+    const updated = await editDonationType(created.id, {
+      donationType: `${donationType}-updated`,
+      amount: 250,
+      isCorpusFund: true,
+      ledgerName: 'Updated test ledger',
+      linkWithInventory: true,
+    })
+    assert.equal(updated.amount, 250)
+    assert.equal(updated.isCorpusFund, true)
+    await removeDonationType(created.id)
+    donationTypeId = undefined
+    assert.equal((await listDonationTypes()).some((record) => record.id === created.id), false)
+  } finally {
+    if (donationTypeId) await removeDonationType(donationTypeId)
+  }
+})
+
+test('Nitya and Shashwatha Seva masters are stored in MySQL', { skip: !enabled }, async () => {
+  const deity = await addDeity({ name: `mysql-seva-test-${randomUUID()}` })
+  let nityaSevaId: string | undefined
+  let shashwathaSevaId: string | undefined
+  try {
+    const nityaInput = {
+      sevaNumber: 900000 + Math.floor(Math.random() * 9999),
+      deityId: deity.id,
+      sevaName: `mysql-nitya-${randomUUID()}`,
+      amount: 125,
+      tokenPrefix: 'TN',
+      bhatSevaPayment: 0,
+      actualExpense: 0,
+      sevaToGod: 0,
+      minimumAmount: 0,
+      ledgerName: 'Test ledger',
+      isAmountEditable: false,
+      requireSevedarDetails: false,
+      disableSevaDate: false,
+      isCapping: false,
+      linkWithInventory: false,
+    }
+    const deityExists = async (deityId: string) =>
+      (await listDeities()).some((record) => record.id === deityId)
+    const nitya = await addNityaSeva(nityaInput, deityExists)
+    nityaSevaId = nitya.id
+    assert.ok((await listNityaSevas()).some((record) => record.id === nitya.id))
+    const updatedNitya = await editNityaSeva(nitya.id, {
+      ...nityaInput,
+      sevaName: `${nitya.sevaName}-updated`,
+    }, deityExists)
+    assert.equal(updatedNitya.sevaName, `${nitya.sevaName}-updated`)
+
+    const shashwathaInput = {
+      deityId: deity.id,
+      sevaName: `mysql-shashwatha-${randomUUID()}`,
+      amount: 500,
+      tokenPrefix: 'TS',
+      bhatSevaPayment: 0,
+      actualExpense: 0,
+      sevaToGod: 0,
+      minimumAmount: 0,
+      ledgerName: 'Test ledger',
+      isAmountEditable: false,
+      requireSevedarDetails: false,
+      disableSevaDate: false,
+      isCapping: false,
+      linkWithInventory: false,
+    }
+    const shashwatha = await addShashwathaSeva(shashwathaInput, deityExists)
+    shashwathaSevaId = shashwatha.id
+    assert.ok((await listShashwathaSevas()).some((record) => record.id === shashwatha.id))
+    const updatedShashwatha = await editShashwathaSeva(
+      shashwatha.id,
+      { ...shashwathaInput, amount: 750 },
+      deityExists,
+    )
+    assert.equal(updatedShashwatha.amount, 750)
+
+    await removeNityaSeva(nitya.id)
+    nityaSevaId = undefined
+    await removeShashwathaSeva(shashwatha.id)
+    shashwathaSevaId = undefined
+  } finally {
+    if (nityaSevaId) await removeNityaSeva(nityaSevaId)
+    if (shashwathaSevaId) await removeShashwathaSeva(shashwathaSevaId)
+    await removeDeity(deity.id)
+  }
+})
+
+test('miscellaneous item masters are stored in MySQL', { skip: !enabled }, async () => {
+  const name = `mysql-misc-${randomUUID()}`
+  let itemId: string | undefined
+  try {
+    const created = await miscellaneousReceiptItemsRepository.create({ name })
+    itemId = created.id
+    assert.ok((await miscellaneousReceiptItemsRepository.list()).some((item) => item.id === created.id))
+    const updated = await miscellaneousReceiptItemsRepository.update(created.id, { name: `${name}-updated` })
+    assert.equal(updated.name, `${name}-updated`)
+    await miscellaneousReceiptItemsRepository.remove(created.id)
+    itemId = undefined
+  } finally {
+    if (itemId) await miscellaneousReceiptItemsRepository.remove(itemId)
+  }
+})
+
+test('hall floors, halls, and charges are stored in MySQL', { skip: !enabled }, async () => {
+  const suffix = randomUUID()
+  let floorId: string | undefined
+  let hallId: string | undefined
+  let chargeId: string | undefined
+  try {
+    const floor = await createHallFloor({ name: `mysql-floor-${suffix}` })
+    floorId = floor.id
+    assert.ok((await listHallFloors()).some((record) => record.id === floor.id))
+    const updatedFloor = await updateHallFloor(floor.id, { name: `mysql-floor-updated-${suffix}` })
+    assert.equal(updatedFloor.name, `mysql-floor-updated-${suffix}`)
+
+    const hall = await createHall({ name: `mysql-hall-${suffix}`, floorId: floor.id })
+    hallId = hall.id
+    assert.ok((await listHalls()).some((record) => record.id === hall.id))
+    const updatedHall = await updateHall(hall.id, { name: `mysql-hall-updated-${suffix}`, floorId: floor.id })
+    assert.equal(updatedHall.name, `mysql-hall-updated-${suffix}`)
+
+    const charge = await createHallCharge({
+      hallId: hall.id,
+      chargeName: `mysql-charge-${suffix}`,
+      amountRupees: 150.25,
+      cgstPercent: 9,
+      sgstPercent: 9,
+    })
+    chargeId = charge.id
+    assert.ok((await listHallCharges()).some((record) => record.id === charge.id))
+    const updatedCharge = await updateHallCharge(charge.id, {
+      hallId: hall.id,
+      chargeName: `mysql-charge-updated-${suffix}`,
+      amountRupees: 175.5,
+      cgstPercent: 5,
+      sgstPercent: 5,
+    })
+    assert.equal(updatedCharge.amountRupees, 175.5)
+
+    await deleteHallCharge(charge.id)
+    chargeId = undefined
+    await deleteHall(hall.id)
+    hallId = undefined
+    await deleteHallFloor(floor.id)
+    floorId = undefined
+  } finally {
+    if (chargeId) await deleteHallCharge(chargeId)
+    if (hallId) await deleteHall(hallId)
+    if (floorId) await deleteHallFloor(floorId)
+  }
 })
 
 test('sales items are created, updated, listed, and deleted in MySQL', { skip: !enabled }, async () => {

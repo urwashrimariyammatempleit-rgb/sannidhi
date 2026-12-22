@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type { Deity, DeityUpdate, NewDeity } from '../models/deity.js'
-import { isDeityUsedByNityaSeva } from './nityaSevaRepository.js'
-import { isDeityUsedByShashwathaSeva } from './shashwathaSevaRepository.js'
-import { isDeityUsedByNityaSevaBooking } from './nityaSevaBookingReferences.js'
-import { serializeMasterWrite } from './masterWriteQueue.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const deitiesFilePath = resolve(repositoryDirectory, '../../data/deities.json')
+type DeityRow = RowDataPacket & {
+  id: string
+  name: string
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class DeityNotFoundError extends Error {
   constructor() {
@@ -20,9 +20,7 @@ export class DeityNotFoundError extends Error {
 
 export class DeityInUseError extends Error {
   constructor() {
-    super(
-      'This deity cannot be deleted because seva master or booking records are linked to it.',
-    )
+    super('This deity cannot be deleted because seva master or booking records are linked to it.')
     this.name = 'DeityInUseError'
   }
 }
@@ -34,120 +32,106 @@ export class DeityDuplicateNameError extends Error {
   }
 }
 
-function isDeity(value: unknown): value is Deity {
-  if (typeof value !== 'object' || value === null) return false
-
-  const deity = value as Record<string, unknown>
-  return (
-    typeof deity.id === 'string' &&
-    typeof deity.name === 'string' &&
-    typeof deity.createdAt === 'string' &&
-    typeof deity.updatedAt === 'string'
-  )
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid deity date.')
+  return date.toISOString()
 }
 
-async function readDeities(): Promise<Deity[]> {
-  let contents: string
-  try {
-    contents = await readFile(deitiesFilePath, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
+function toDeity(row: DeityRow): Deity {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed) || !parsed.every(isDeity)) {
-    throw new Error('The local deities data file has an invalid format.')
-  }
-
-  return parsed
-}
-
-async function writeDeities(deities: Deity[]): Promise<void> {
-  await mkdir(dirname(deitiesFilePath), { recursive: true })
-  const temporaryPath = `${deitiesFilePath}.${randomUUID()}.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(deities, null, 2)}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-  })
-  await rename(temporaryPath, deitiesFilePath)
 }
 
 function nameKey(name: string): string {
   return name.normalize('NFC').trim().toLocaleLowerCase('en-US')
 }
 
-function assertUniqueName(deities: Deity[], name: string, exceptId?: string): void {
-  if (
-    deities.some(
-      (deity) => deity.id !== exceptId && nameKey(deity.name) === nameKey(name),
-    )
-  ) {
-    throw new DeityDuplicateNameError()
-  }
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
-export function listDeities(): Promise<Deity[]> {
-  return readDeities().then((deities) =>
-    deities.sort((left, right) => left.name.localeCompare(right.name)),
+async function readDeities(connection?: PoolConnection): Promise<Deity[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<DeityRow[]>(
+    'SELECT id, name, created_at, updated_at FROM deities',
   )
+  return rows.map(toDeity)
+}
+
+export async function listDeities(): Promise<Deity[]> {
+  return (await readDeities()).sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export async function getDeityById(id: string): Promise<Deity | undefined> {
-  const deities = await readDeities()
-  return deities.find((deity) => deity.id === id)
+  return (await readDeities()).find((deity) => deity.id === id)
 }
 
 export function addDeity(input: NewDeity): Promise<Deity> {
-  return serializeMasterWrite(async () => {
-    const deities = await readDeities()
-    assertUniqueName(deities, input.name)
-
-    const now = new Date().toISOString()
+  return withMysqlTransaction(async (connection) => {
+    const deities = await readDeities(connection)
+    if (deities.some((deity) => nameKey(deity.name) === nameKey(input.name))) {
+      throw new DeityDuplicateNameError()
+    }
+    const now = new Date()
     const deity: Deity = {
       id: randomUUID(),
       ...input,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     }
-    await writeDeities([...deities, deity])
+    try {
+      await connection.execute(
+        'INSERT INTO deities (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        [deity.id, deity.name, now, now],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new DeityDuplicateNameError()
+      throw error
+    }
     return deity
   })
 }
 
 export function editDeity(id: string, update: DeityUpdate): Promise<Deity> {
-  return serializeMasterWrite(async () => {
-    const deities = await readDeities()
-    const index = deities.findIndex((deity) => deity.id === id)
-    if (index === -1) throw new DeityNotFoundError()
-    assertUniqueName(deities, update.name, id)
-
-    const updatedDeity: Deity = {
-      ...deities[index],
-      ...update,
-      updatedAt: new Date().toISOString(),
+  return withMysqlTransaction(async (connection) => {
+    const deities = await readDeities(connection)
+    const existing = deities.find((deity) => deity.id === id)
+    if (!existing) throw new DeityNotFoundError()
+    if (
+      deities.some(
+        (deity) => deity.id !== id && nameKey(deity.name) === nameKey(update.name),
+      )
+    ) {
+      throw new DeityDuplicateNameError()
     }
-    deities[index] = updatedDeity
-    await writeDeities(deities)
-    return updatedDeity
+    const updatedAt = new Date()
+    try {
+      await connection.execute(
+        'UPDATE deities SET name = ?, updated_at = ? WHERE id = ?',
+        [update.name, updatedAt, id],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new DeityDuplicateNameError()
+      throw error
+    }
+    return { ...existing, name: update.name, updatedAt: updatedAt.toISOString() }
   })
 }
 
 export function removeDeity(id: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    if (
-      (await isDeityUsedByNityaSeva(id)) ||
-      (await isDeityUsedByShashwathaSeva(id)) ||
-      (await isDeityUsedByNityaSevaBooking(id))
-    ) {
-      throw new DeityInUseError()
+  return withMysqlTransaction(async (connection) => {
+    const [result] = await connection.execute('DELETE FROM deities WHERE id = ?', [id])
+    if (!('affectedRows' in result) || result.affectedRows !== 1) {
+      throw new DeityNotFoundError()
     }
-
-    const deities = await readDeities()
-    const index = deities.findIndex((deity) => deity.id === id)
-    if (index === -1) throw new DeityNotFoundError()
-
-    deities.splice(index, 1)
-    await writeDeities(deities)
+  }).catch((error: unknown) => {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new DeityInUseError()
+    throw error
   })
 }

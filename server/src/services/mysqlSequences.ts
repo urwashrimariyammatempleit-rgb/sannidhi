@@ -136,3 +136,18 @@ export async function reserveMysqlNityaSevaTokenNumbers(
   }
   return tokenNumbers
 }
+
+export async function resetMysqlNityaSevaTokenCounter(
+  connection: PoolConnection,
+  nityaSevaId: string,
+): Promise<void> {
+  if (!nityaSevaId.trim()) {
+    throw new Error('A Nitya Seva ID is required to reset its token number.')
+  }
+  await connection.execute(
+    `INSERT INTO nitya_seva_token_sequences (nitya_seva_id, next_number, updated_at)
+     VALUES (?, 1, UTC_TIMESTAMP(3))
+     ON DUPLICATE KEY UPDATE next_number = 1, updated_at = UTC_TIMESTAMP(3)`,
+    [nityaSevaId],
+  )
+}

@@ -23,6 +23,8 @@ export type CouponTransaction = {
   totalAmountRupees: number
   paymentMethod: PaymentMethod
   bankId: string | null
+  bankName?: string
+  bankAccountNumber?: string
   status: CouponTransactionStatus
 }
 

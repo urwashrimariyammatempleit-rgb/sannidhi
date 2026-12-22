@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type { DonationType, DonationTypeDetails } from '../models/donationType.js'
-import { serializeMasterWrite } from './masterWriteQueue.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const donationTypesFilePath = resolve(repositoryDirectory, '../../data/donation-types.json')
-const donationTransactionsFilePath = resolve(
-  repositoryDirectory,
-  '../../data/donation-transactions.json',
-)
+type DonationTypeRow = RowDataPacket & {
+  id: string
+  donation_type: string
+  amount: string | number
+  is_corpus_fund: number | boolean
+  ledger_name: string
+  link_with_inventory: number | boolean
+  token_prefix: string | null
+  token_prefix_history: string | unknown[] | null
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 type StoredDonationType = DonationType & {
   tokenPrefix?: string
@@ -38,53 +43,32 @@ export class DonationTypeInUseError extends Error {
   }
 }
 
-function isDonationType(value: unknown): value is StoredDonationType {
-  if (typeof value !== 'object' || value === null) return false
-  const record = value as Record<string, unknown>
-  return (
-    typeof record.id === 'string' &&
-    typeof record.donationType === 'string' &&
-    (record.tokenPrefix === undefined || typeof record.tokenPrefix === 'string') &&
-    (record.tokenPrefixHistory === undefined ||
-      (Array.isArray(record.tokenPrefixHistory) &&
-        record.tokenPrefixHistory.every((prefix) => typeof prefix === 'string'))) &&
-    typeof record.amount === 'number' &&
-    typeof record.isCorpusFund === 'boolean' &&
-    typeof record.ledgerName === 'string' &&
-    typeof record.linkWithInventory === 'boolean' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string'
-  )
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid Donation Type date.')
+  return date.toISOString()
 }
 
-async function readDonationTypes(): Promise<StoredDonationType[]> {
-  let contents: string
-  try {
-    contents = await readFile(donationTypesFilePath, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
+function toStoredDonationType(row: DonationTypeRow): StoredDonationType {
+  let history: string[] | undefined
+  if (Array.isArray(row.token_prefix_history)) {
+    history = row.token_prefix_history.filter((item): item is string => typeof item === 'string')
+  } else if (typeof row.token_prefix_history === 'string') {
+    const parsed: unknown = JSON.parse(row.token_prefix_history)
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) history = parsed
   }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed) || !parsed.every(isDonationType)) {
-    throw new Error('The local Donation Type data file has an invalid format.')
+  return {
+    id: row.id,
+    donationType: row.donation_type,
+    amount: Number(row.amount),
+    isCorpusFund: Boolean(row.is_corpus_fund),
+    ledgerName: row.ledger_name,
+    linkWithInventory: Boolean(row.link_with_inventory),
+    ...(row.token_prefix ? { tokenPrefix: row.token_prefix } : {}),
+    ...(history ? { tokenPrefixHistory: history } : {}),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   }
-  return parsed
-}
-
-async function writeDonationTypes(records: StoredDonationType[]): Promise<void> {
-  await mkdir(dirname(donationTypesFilePath), { recursive: true })
-  const temporaryPath = `${donationTypesFilePath}.${randomUUID()}.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(records, null, 2)}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-  })
-  await rename(temporaryPath, donationTypesFilePath)
-}
-
-function nameKey(name: string): string {
-  return name.normalize('NFC').trim().toLocaleLowerCase('en-US')
 }
 
 function toPublicDonationType(record: StoredDonationType): DonationType {
@@ -92,60 +76,65 @@ function toPublicDonationType(record: StoredDonationType): DonationType {
   return publicRecord
 }
 
-function transactionReferencesType(transaction: unknown, id: string): boolean {
-  if (typeof transaction !== 'object' || transaction === null) return false
-  const record = transaction as Record<string, unknown>
-  if (record.donationTypeId === id) return true
-  return (
-    Array.isArray(record.items) &&
-    record.items.some(
-      (item) =>
-        typeof item === 'object' &&
-        item !== null &&
-        'donationTypeId' in item &&
-        item.donationTypeId === id,
-    )
-  )
+function nameKey(name: string): string {
+  return name.normalize('NFC').trim().toLocaleLowerCase('en-US')
 }
 
-async function isDonationTypeInUse(id: string): Promise<boolean> {
-  let contents: string
-  try {
-    contents = await readFile(donationTransactionsFilePath, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false
-    throw error
-  }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed)) {
-    throw new Error('The local Donation Transaction data file has an invalid format.')
-  }
-  return parsed.some((transaction) => transactionReferencesType(transaction, id))
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
-export function listDonationTypes(): Promise<DonationType[]> {
-  return readDonationTypes().then((records) =>
-    records
-      .sort((left, right) => left.donationType.localeCompare(right.donationType))
-      .map(toPublicDonationType),
+async function readDonationTypes(connection?: PoolConnection): Promise<StoredDonationType[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<DonationTypeRow[]>(
+    `SELECT id, donation_type, amount, is_corpus_fund, ledger_name, link_with_inventory,
+       token_prefix, token_prefix_history, created_at, updated_at
+     FROM donation_types`,
   )
+  return rows.map(toStoredDonationType)
+}
+
+export async function listDonationTypes(): Promise<DonationType[]> {
+  return (await readDonationTypes())
+    .sort((left, right) => left.donationType.localeCompare(right.donationType))
+    .map(toPublicDonationType)
 }
 
 export function addDonationType(input: DonationTypeDetails): Promise<DonationType> {
-  return serializeMasterWrite(async () => {
-    const records = await readDonationTypes()
+  return withMysqlTransaction(async (connection) => {
+    const records = await readDonationTypes(connection)
     if (records.some((record) => nameKey(record.donationType) === nameKey(input.donationType))) {
       throw new DonationTypeDuplicateNameError()
     }
-    const now = new Date().toISOString()
+    const now = new Date()
     const record: StoredDonationType = {
       id: randomUUID(),
       ...input,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     }
-    await writeDonationTypes([...records, record])
+    try {
+      await connection.execute(
+        `INSERT INTO donation_types
+         (id, donation_type, amount, is_corpus_fund, ledger_name, link_with_inventory,
+          token_prefix, token_prefix_history, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        [
+          record.id,
+          record.donationType,
+          record.amount.toFixed(2),
+          record.isCorpusFund,
+          record.ledgerName,
+          record.linkWithInventory,
+          now,
+          now,
+        ],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new DonationTypeDuplicateNameError()
+      throw error
+    }
     return toPublicDonationType(record)
   })
 }
@@ -154,43 +143,49 @@ export function editDonationType(
   id: string,
   update: DonationTypeDetails,
 ): Promise<DonationType> {
-  return serializeMasterWrite(async () => {
-    const records = await readDonationTypes()
-    const index = records.findIndex((record) => record.id === id)
-    if (index === -1) throw new DonationTypeNotFoundError()
+  return withMysqlTransaction(async (connection) => {
+    const records = await readDonationTypes(connection)
+    const existing = records.find((record) => record.id === id)
+    if (!existing) throw new DonationTypeNotFoundError()
     if (
       records.some(
-        (record) =>
-          record.id !== id && nameKey(record.donationType) === nameKey(update.donationType),
+        (record) => record.id !== id && nameKey(record.donationType) === nameKey(update.donationType),
       )
     ) {
       throw new DonationTypeDuplicateNameError()
     }
-
-    const {
-      tokenPrefix: _tokenPrefix,
-      tokenPrefixHistory: _tokenPrefixHistory,
-      ...recordWithoutLegacyTokens
-    } = records[index]
-    const updatedRecord: StoredDonationType = {
-      ...recordWithoutLegacyTokens,
-      ...update,
-      updatedAt: new Date().toISOString(),
+    const updatedAt = new Date()
+    try {
+      await connection.execute(
+        `UPDATE donation_types SET donation_type = ?, amount = ?, is_corpus_fund = ?,
+         ledger_name = ?, link_with_inventory = ?, token_prefix = NULL,
+         token_prefix_history = NULL, updated_at = ? WHERE id = ?`,
+        [
+          update.donationType,
+          update.amount.toFixed(2),
+          update.isCorpusFund,
+          update.ledgerName,
+          update.linkWithInventory,
+          updatedAt,
+          id,
+        ],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') throw new DonationTypeDuplicateNameError()
+      throw error
     }
-    records[index] = updatedRecord
-    await writeDonationTypes(records)
-    return toPublicDonationType(updatedRecord)
+    return toPublicDonationType({ ...existing, ...update, updatedAt: updatedAt.toISOString() })
   })
 }
 
 export function removeDonationType(id: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const records = await readDonationTypes()
-    const index = records.findIndex((record) => record.id === id)
-    if (index === -1) throw new DonationTypeNotFoundError()
-    if (await isDonationTypeInUse(id)) throw new DonationTypeInUseError()
-
-    records.splice(index, 1)
-    await writeDonationTypes(records)
+  return withMysqlTransaction(async (connection) => {
+    const [result] = await connection.execute('DELETE FROM donation_types WHERE id = ?', [id])
+    if (!('affectedRows' in result) || result.affectedRows !== 1) {
+      throw new DonationTypeNotFoundError()
+    }
+  }).catch((error: unknown) => {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new DonationTypeInUseError()
+    throw error
   })
 }

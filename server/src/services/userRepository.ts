@@ -5,28 +5,42 @@ import {
   scrypt,
   timingSafeEqual,
 } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import {
   erpModules,
+  type ErpModuleKey,
   type NewUser,
   type PermissionInput,
   type PublicUser,
   type SessionUser,
   type StoredUser,
   type UserPermission,
+  type UserRole,
   type UserUpdate,
 } from '../models/user.js'
-import { serializeMasterWrite } from './masterWriteQueue.js'
-import { readJsonArray, writeJsonArray } from './salesStorage.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 
-const directory = dirname(fileURLToPath(import.meta.url))
-const dataDirectory = resolve(directory, '../../data')
-const usersFilePath = resolve(dataDirectory, 'users.json')
-const permissionsFilePath = resolve(dataDirectory, 'user-permissions.json')
-const secretFilePath = resolve(dataDirectory, 'auth-secret.key')
 const sessionLifetimeMs = 12 * 60 * 60 * 1000
+
+type UserRow = RowDataPacket & {
+  id: string
+  name: string
+  mobile: string
+  username: string
+  password_hash: string
+  created_at: Date | string
+  updated_at: Date | string
+}
+type PermissionRow = RowDataPacket & {
+  user_id: string
+  created_at: Date | string
+  updated_at: Date | string
+}
+type PermissionValueRow = RowDataPacket & {
+  user_id: string
+  value: string
+}
 
 export class UserNotFoundError extends Error {
   constructor() {
@@ -63,30 +77,68 @@ export class InvalidCredentialsError extends Error {
   }
 }
 
-function isStoredUser(value: unknown): value is StoredUser {
-  if (typeof value !== 'object' || value === null) return false
-  const user = value as Record<string, unknown>
-  return (
-    typeof user.id === 'string' &&
-    typeof user.name === 'string' &&
-    typeof user.mobile === 'string' &&
-    typeof user.username === 'string' &&
-    typeof user.passwordHash === 'string'
-  )
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
-function isPermission(value: unknown): value is UserPermission {
-  if (typeof value !== 'object' || value === null) return false
-  const permission = value as Record<string, unknown>
-  return (
-    typeof permission.userId === 'string' &&
-    Array.isArray(permission.roles) &&
-    Array.isArray(permission.moduleKeys)
-  )
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid user date.')
+  return date.toISOString()
 }
 
-const readUsers = () => readJsonArray(usersFilePath, isStoredUser, 'users')
-const readPermissions = () => readJsonArray(permissionsFilePath, isPermission, 'user permissions')
+function toStoredUser(row: UserRow): StoredUser {
+  return {
+    id: row.id,
+    name: row.name,
+    mobile: row.mobile,
+    username: row.username,
+    passwordHash: row.password_hash,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }
+}
+
+async function readUsers(connection?: PoolConnection): Promise<StoredUser[]> {
+  const executor = connection ?? getMysqlPool()
+  const [rows] = await executor.execute<UserRow[]>(
+    'SELECT id, name, mobile, username, password_hash, created_at, updated_at FROM users',
+  )
+  return rows.map(toStoredUser)
+}
+
+async function readPermissions(connection?: PoolConnection): Promise<UserPermission[]> {
+  const executor = connection ?? getMysqlPool()
+  const [permissionRows] = await executor.execute<PermissionRow[]>(
+    'SELECT user_id, created_at, updated_at FROM user_permissions',
+  )
+  const [roleRows] = await executor.execute<PermissionValueRow[]>(
+    'SELECT user_id, role_key AS value FROM user_permission_roles',
+  )
+  const [moduleRows] = await executor.execute<PermissionValueRow[]>(
+    'SELECT user_id, module_key AS value FROM user_permission_modules',
+  )
+  const rolesByUser = new Map<string, UserRole[]>()
+  const modulesByUser = new Map<string, ErpModuleKey[]>()
+  for (const row of roleRows) {
+    const values = rolesByUser.get(row.user_id) ?? []
+    values.push(row.value as UserRole)
+    rolesByUser.set(row.user_id, values)
+  }
+  for (const row of moduleRows) {
+    const values = modulesByUser.get(row.user_id) ?? []
+    values.push(row.value as ErpModuleKey)
+    modulesByUser.set(row.user_id, values)
+  }
+  return permissionRows.map((row) => ({
+    userId: row.user_id,
+    roles: rolesByUser.get(row.user_id) ?? [],
+    moduleKeys: modulesByUser.get(row.user_id) ?? [],
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }))
+}
 
 function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
@@ -108,47 +160,37 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   return expected.length === actual.length && timingSafeEqual(expected, actual)
 }
 
-let cachedSecret: Buffer | undefined
-
-async function getSecret(): Promise<Buffer> {
-  if (cachedSecret) return cachedSecret
-  try {
-    cachedSecret = Buffer.from((await readFile(secretFilePath, 'utf8')).trim(), 'hex')
-  } catch {
-    cachedSecret = undefined
+function getSecret(): Buffer {
+  const secret = process.env.SESSION_SECRET?.trim()
+  if (!secret || Buffer.byteLength(secret, 'utf8') < 32) {
+    throw new Error('SESSION_SECRET must be configured with at least 32 bytes.')
   }
-  if (!cachedSecret || cachedSecret.length < 32) {
-    cachedSecret = randomBytes(48)
-    await mkdir(dataDirectory, { recursive: true })
-    await writeFile(secretFilePath, cachedSecret.toString('hex'), { encoding: 'utf8', mode: 0o600 })
-  }
-  return cachedSecret
+  return Buffer.from(secret, 'utf8')
 }
 
-function sign(payload: string, secret: Buffer): string {
-  return createHmac('sha256', secret).update(payload).digest('base64url')
+function sign(payload: string): string {
+  return createHmac('sha256', getSecret()).update(payload).digest('base64url')
 }
 
 async function issueToken(userId: string): Promise<string> {
   const payload = Buffer.from(
     JSON.stringify({ uid: userId, exp: Date.now() + sessionLifetimeMs }),
   ).toString('base64url')
-  return `${payload}.${sign(payload, await getSecret())}`
+  return `${payload}.${sign(payload)}`
 }
 
-async function readTokenUserId(token: string): Promise<string | undefined> {
+function readTokenUserId(token: string): string | undefined {
   const [payload, signature] = token.split('.')
   if (!payload || !signature) return undefined
-  const expected = Buffer.from(sign(payload, await getSecret()))
+  const expected = Buffer.from(sign(payload))
   const actual = Buffer.from(signature)
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return undefined
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      uid?: unknown
-      exp?: unknown
-    }
-    if (typeof parsed.uid !== 'string' || typeof parsed.exp !== 'number') return undefined
-    return parsed.exp > Date.now() ? parsed.uid : undefined
+    const parsed: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const data = parsed as { uid?: unknown; exp?: unknown }
+    if (typeof data.uid !== 'string' || typeof data.exp !== 'number') return undefined
+    return data.exp > Date.now() ? data.uid : undefined
   } catch {
     return undefined
   }
@@ -179,13 +221,17 @@ function toPublicUser(user: StoredUser, permission: UserPermission | undefined):
 const sameUsername = (left: string, right: string) => left.toLowerCase() === right.toLowerCase()
 
 export async function needsInitialSetup(): Promise<boolean> {
-  return (await readUsers()).length === 0
+  const [rows] = await getMysqlPool().execute<Array<RowDataPacket & { user_count: number }>>(
+    'SELECT COUNT(*) AS user_count FROM users',
+  )
+  return Number(rows[0]?.user_count ?? 0) === 0
 }
 
 export async function getSessionUserByToken(token: string): Promise<SessionUser | undefined> {
-  const userId = await readTokenUserId(token)
+  const userId = readTokenUserId(token)
   if (!userId) return undefined
-  const user = (await readUsers()).find((candidate) => candidate.id === userId)
+  const users = await readUsers()
+  const user = users.find((candidate) => candidate.id === userId)
   if (!user) return undefined
   const permission = (await readPermissions()).find((candidate) => candidate.userId === userId)
   return toSessionUser(user, permission)
@@ -196,11 +242,7 @@ export async function login(
   password: string,
 ): Promise<{ token: string; user: SessionUser }> {
   const user = (await readUsers()).find((candidate) => sameUsername(candidate.username, username))
-  // Hash even for unknown usernames so response time does not reveal valid usernames.
-  const valid = await verifyPassword(
-    password,
-    user?.passwordHash ?? 'scrypt$00$00',
-  )
+  const valid = await verifyPassword(password, user?.passwordHash ?? 'scrypt$00$00')
   if (!user || !valid) throw new InvalidCredentialsError()
   const permission = (await readPermissions()).find((candidate) => candidate.userId === user.id)
   return { token: await issueToken(user.id), user: toSessionUser(user, permission) }
@@ -226,63 +268,108 @@ function buildUser(input: NewUser, passwordHash: string): StoredUser {
   }
 }
 
-export function createUser(input: NewUser): Promise<PublicUser> {
-  return serializeMasterWrite(async () => {
-    const users = await readUsers()
-    if (users.some((user) => sameUsername(user.username, input.username))) {
-      throw new UserDuplicateUsernameError()
-    }
-    const user = buildUser(input, await hashPassword(input.password))
-    await writeJsonArray(usersFilePath, [...users, user])
-    return toPublicUser(user, undefined)
-  })
+export async function createUser(input: NewUser): Promise<PublicUser> {
+  const passwordHash = await hashPassword(input.password)
+  const user = buildUser(input, passwordHash)
+  try {
+    await withMysqlTransaction(async (connection) => {
+      await connection.execute(
+        `INSERT INTO users (id, name, mobile, username, password_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          user.id,
+          user.name,
+          user.mobile,
+          user.username,
+          user.passwordHash,
+          new Date(user.createdAt),
+          new Date(user.updatedAt),
+        ],
+      )
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_DUP_ENTRY') throw new UserDuplicateUsernameError()
+    throw error
+  }
+  return toPublicUser(user, undefined)
 }
 
-// Creates the first administrator, only while no users exist.
-export function createInitialAdministrator(
+export async function createInitialAdministrator(
   input: NewUser,
 ): Promise<{ token: string; user: SessionUser }> {
-  return serializeMasterWrite(async () => {
-    const users = await readUsers()
-    if (users.length > 0) throw new AuthSetupClosedError()
-    const user = buildUser(input, await hashPassword(input.password))
-    const now = user.createdAt
-    const permission: UserPermission = {
-      userId: user.id,
-      roles: ['ADMIN'],
-      moduleKeys: erpModules.map((module) => module.key),
-      createdAt: now,
-      updatedAt: now,
-    }
-    await writeJsonArray(usersFilePath, [user])
-    await writeJsonArray(permissionsFilePath, [permission])
-    return { token: await issueToken(user.id), user: toSessionUser(user, permission) }
-  })
+  const passwordHash = await hashPassword(input.password)
+  const user = buildUser(input, passwordHash)
+  const now = user.createdAt
+  const permission: UserPermission = {
+    userId: user.id,
+    roles: ['ADMIN'],
+    moduleKeys: erpModules.map((module) => module.key),
+    createdAt: now,
+    updatedAt: now,
+  }
+  try {
+    await withMysqlTransaction(async (connection) => {
+      const [existing] = await connection.execute<Array<RowDataPacket & { id: string }>>(
+        'SELECT id FROM users FOR UPDATE',
+      )
+      if (existing.length > 0) throw new AuthSetupClosedError()
+      await connection.execute(
+        `INSERT INTO users (id, name, mobile, username, password_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          user.id,
+          user.name,
+          user.mobile,
+          user.username,
+          user.passwordHash,
+          new Date(user.createdAt),
+          new Date(user.updatedAt),
+        ],
+      )
+      await writePermission(connection, permission)
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_DUP_ENTRY') throw new UserDuplicateUsernameError()
+    throw error
+  }
+  return { token: await issueToken(user.id), user: toSessionUser(user, permission) }
 }
 
-export function updateUser(id: string, update: UserUpdate): Promise<PublicUser> {
-  return serializeMasterWrite(async () => {
-    const users = await readUsers()
-    const index = users.findIndex((user) => user.id === id)
-    if (index === -1) throw new UserNotFoundError()
-    if (users.some((user) => user.id !== id && sameUsername(user.username, update.username))) {
-      throw new UserDuplicateUsernameError()
-    }
-    const updated: StoredUser = {
-      ...users[index],
-      name: update.name,
-      mobile: update.mobile,
-      username: update.username,
-      passwordHash: update.password
-        ? await hashPassword(update.password)
-        : users[index].passwordHash,
-      updatedAt: new Date().toISOString(),
-    }
-    users[index] = updated
-    await writeJsonArray(usersFilePath, users)
-    const permission = (await readPermissions()).find((entry) => entry.userId === id)
-    return toPublicUser(updated, permission)
-  })
+export async function updateUser(id: string, update: UserUpdate): Promise<PublicUser> {
+  const users = await readUsers()
+  const existing = users.find((user) => user.id === id)
+  if (!existing) throw new UserNotFoundError()
+  const passwordHash = update.password ? await hashPassword(update.password) : existing.passwordHash
+  const updated: StoredUser = {
+    ...existing,
+    name: update.name,
+    mobile: update.mobile,
+    username: update.username,
+    passwordHash,
+    updatedAt: new Date().toISOString(),
+  }
+  try {
+    await withMysqlTransaction(async (connection) => {
+      const [result] = await connection.execute(
+        `UPDATE users SET name = ?, mobile = ?, username = ?, password_hash = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          updated.name,
+          updated.mobile,
+          updated.username,
+          updated.passwordHash,
+          new Date(updated.updatedAt),
+          id,
+        ],
+      )
+      if (!('affectedRows' in result) || result.affectedRows !== 1) throw new UserNotFoundError()
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_DUP_ENTRY') throw new UserDuplicateUsernameError()
+    throw error
+  }
+  const permission = (await readPermissions()).find((entry) => entry.userId === id)
+  return toPublicUser(updated, permission)
 }
 
 function isLastAdministrator(permissions: UserPermission[], userId: string): boolean {
@@ -290,24 +377,25 @@ function isLastAdministrator(permissions: UserPermission[], userId: string): boo
   return admins.length === 1 && admins[0].userId === userId
 }
 
-export function deleteUser(id: string, actorId: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const users = await readUsers()
-    if (!users.some((user) => user.id === id)) throw new UserNotFoundError()
-    if (id === actorId) throw new UserProtectedError('You cannot delete your own account.')
-    const permissions = await readPermissions()
-    if (isLastAdministrator(permissions, id)) {
-      throw new UserProtectedError('The last Admin account cannot be deleted.')
+export async function deleteUser(id: string, actorId: string): Promise<void> {
+  try {
+    await withMysqlTransaction(async (connection) => {
+      const users = await readUsers(connection)
+      if (!users.some((user) => user.id === id)) throw new UserNotFoundError()
+      if (id === actorId) throw new UserProtectedError('You cannot delete your own account.')
+      const permissions = await readPermissions(connection)
+      if (isLastAdministrator(permissions, id)) {
+        throw new UserProtectedError('The last Admin account cannot be deleted.')
+      }
+      await deletePermissionRows(connection, id)
+      await connection.execute('DELETE FROM users WHERE id = ?', [id])
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') {
+      throw new UserProtectedError('This user has financial or booking history and cannot be deleted.')
     }
-    await writeJsonArray(
-      usersFilePath,
-      users.filter((user) => user.id !== id),
-    )
-    await writeJsonArray(
-      permissionsFilePath,
-      permissions.filter((entry) => entry.userId !== id),
-    )
-  })
+    throw error
+  }
 }
 
 export async function listPermissions(): Promise<Array<UserPermission & { userName: string; username: string }>> {
@@ -320,11 +408,49 @@ export async function listPermissions(): Promise<Array<UserPermission & { userNa
     .sort((left, right) => left.userName.localeCompare(right.userName))
 }
 
-export function savePermission(input: PermissionInput): Promise<UserPermission> {
-  return serializeMasterWrite(async () => {
-    const users = await readUsers()
+async function writePermission(connection: PoolConnection, permission: UserPermission): Promise<void> {
+  await connection.execute(
+    `INSERT INTO user_permissions (user_id, created_at, updated_at) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE updated_at = VALUES(updated_at)`,
+    [permission.userId, new Date(permission.createdAt), new Date(permission.updatedAt)],
+  )
+  await connection.execute('DELETE FROM user_permission_roles WHERE user_id = ?', [permission.userId])
+  await connection.execute('DELETE FROM user_permission_modules WHERE user_id = ?', [permission.userId])
+  for (const role of permission.roles) {
+    await connection.execute(
+      'INSERT INTO user_permission_roles (user_id, role_key) VALUES (?, ?)',
+      [permission.userId, role],
+    )
+  }
+  for (const moduleKey of permission.moduleKeys) {
+    await connection.execute(
+      'INSERT INTO user_permission_modules (user_id, module_key) VALUES (?, ?)',
+      [permission.userId, moduleKey],
+    )
+  }
+}
+
+async function deletePermissionRows(connection: PoolConnection, userId: string): Promise<void> {
+  await connection.execute('DELETE FROM user_permission_roles WHERE user_id = ?', [userId])
+  await connection.execute('DELETE FROM user_permission_modules WHERE user_id = ?', [userId])
+  await connection.execute('DELETE FROM user_permissions WHERE user_id = ?', [userId])
+}
+
+export async function savePermission(input: PermissionInput): Promise<UserPermission> {
+  const roles = new Set<string>(['COUNTER_USER', 'ADMIN', 'REPORT_USER'])
+  const modules = new Set<string>(erpModules.map((module) => module.key))
+  if (
+    !Array.isArray(input.roles) ||
+    !input.roles.every((role) => roles.has(role)) ||
+    !Array.isArray(input.moduleKeys) ||
+    !input.moduleKeys.every((moduleKey) => modules.has(moduleKey))
+  ) {
+    throw new UserProtectedError('The selected user permissions are invalid.')
+  }
+  return withMysqlTransaction(async (connection) => {
+    const users = await readUsers(connection)
     if (!users.some((user) => user.id === input.userId)) throw new UserNotFoundError()
-    const permissions = await readPermissions()
+    const permissions = await readPermissions(connection)
     const existing = permissions.find((entry) => entry.userId === input.userId)
     if (
       existing?.roles.includes('ADMIN') &&
@@ -341,24 +467,18 @@ export function savePermission(input: PermissionInput): Promise<UserPermission> 
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
-    await writeJsonArray(permissionsFilePath, [
-      ...permissions.filter((entry) => entry.userId !== input.userId),
-      saved,
-    ])
+    await writePermission(connection, saved)
     return saved
   })
 }
 
-export function deletePermission(userId: string): Promise<void> {
-  return serializeMasterWrite(async () => {
-    const permissions = await readPermissions()
+export async function deletePermission(userId: string): Promise<void> {
+  await withMysqlTransaction(async (connection) => {
+    const permissions = await readPermissions(connection)
     if (!permissions.some((entry) => entry.userId === userId)) throw new UserNotFoundError()
     if (isLastAdministrator(permissions, userId)) {
       throw new UserProtectedError('The last Admin permission cannot be removed.')
     }
-    await writeJsonArray(
-      permissionsFilePath,
-      permissions.filter((entry) => entry.userId !== userId),
-    )
+    await deletePermissionRows(connection, userId)
   })
 }

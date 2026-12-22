@@ -28,6 +28,11 @@ export async function cancelTransaction(request: Request, response: Response) {
     throw new CouponTransactionValidationError('A valid coupon transaction ID is required.')
   }
 
-  const transaction = await cancelCouponTransaction(transactionId)
+  const reason = typeof request.body?.reason === 'string' ? request.body.reason : ''
+  const transaction = await cancelCouponTransaction(
+    transactionId,
+    getSessionUser(response).id,
+    reason,
+  )
   response.json({ transaction })
 }

@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
 import type { NamedMasterEntry, NamedMasterInput } from '../models/namedMaster.js'
-import { serializeMasterWrite } from './masterWriteQueue.js'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
+type NamedMasterRow = RowDataPacket & {
+  id: string
+  name: string
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class NamedMasterNotFoundError extends Error {
   constructor(masterLabel: string) {
@@ -21,6 +25,13 @@ export class NamedMasterDuplicateNameError extends Error {
   }
 }
 
+export class NamedMasterInUseError extends Error {
+  constructor(masterLabel: string) {
+    super(`This ${masterLabel} is referenced by financial history and cannot be deleted.`)
+    this.name = 'NamedMasterInUseError'
+  }
+}
+
 export type NamedMasterRepository = {
   list(): Promise<NamedMasterEntry[]>
   create(input: NamedMasterInput): Promise<NamedMasterEntry>
@@ -28,104 +39,111 @@ export type NamedMasterRepository = {
   remove(id: string): Promise<void>
 }
 
-function isNamedMasterEntry(value: unknown): value is NamedMasterEntry {
-  if (typeof value !== 'object' || value === null) return false
-  const entry = value as Record<string, unknown>
-  return (
-    typeof entry.id === 'string' &&
-    typeof entry.name === 'string' &&
-    typeof entry.createdAt === 'string' &&
-    typeof entry.updatedAt === 'string'
-  )
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid named master date.')
+  return date.toISOString()
+}
+
+function toEntry(row: NamedMasterRow): NamedMasterEntry {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  }
 }
 
 function nameKey(name: string): string {
   return name.normalize('NFC').trim().toLocaleLowerCase('en-US')
 }
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
 export function createNamedMasterRepository(
   masterLabel: string,
   dataFileName: string,
 ): NamedMasterRepository {
-  const dataFilePath = resolve(repositoryDirectory, '../../data', dataFileName)
-
-  async function readEntries(): Promise<NamedMasterEntry[]> {
-    let contents: string
-    try {
-      contents = await readFile(dataFilePath, 'utf8')
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-      throw error
-    }
-
-    const parsed: unknown = JSON.parse(contents)
-    if (!Array.isArray(parsed) || !parsed.every(isNamedMasterEntry)) {
-      throw new Error(`The local ${masterLabel} data file has an invalid format.`)
-    }
-    return parsed
+  if (dataFileName !== 'miscellaneous-receipt-items.json') {
+    throw new Error('Unsupported named master repository.')
   }
 
-  async function writeEntries(entries: NamedMasterEntry[]): Promise<void> {
-    await mkdir(dirname(dataFilePath), { recursive: true })
-    const temporaryPath = `${dataFilePath}.${randomUUID()}.tmp`
-    await writeFile(temporaryPath, `${JSON.stringify(entries, null, 2)}\n`, {
-      encoding: 'utf8',
-      flag: 'wx',
-    })
-    await rename(temporaryPath, dataFilePath)
-  }
-
-  function assertUniqueName(
-    entries: NamedMasterEntry[],
-    name: string,
-    exceptId?: string,
-  ): void {
-    if (entries.some((entry) => entry.id !== exceptId && nameKey(entry.name) === nameKey(name))) {
-      throw new NamedMasterDuplicateNameError(masterLabel)
-    }
+  async function readEntries(connection?: PoolConnection): Promise<NamedMasterEntry[]> {
+    const executor = connection ?? getMysqlPool()
+    const [rows] = await executor.execute<NamedMasterRow[]>(
+      'SELECT id, name, created_at, updated_at FROM miscellaneous_receipt_item_master',
+    )
+    return rows.map(toEntry)
   }
 
   return {
     list: () =>
-      readEntries().then((entries) =>
-        entries.sort((left, right) => left.name.localeCompare(right.name)),
-      ),
+      readEntries().then((entries) => entries.sort((left, right) => left.name.localeCompare(right.name))),
     create: (input) =>
-      serializeMasterWrite(async () => {
-        const entries = await readEntries()
-        assertUniqueName(entries, input.name)
-        const now = new Date().toISOString()
+      withMysqlTransaction(async (connection) => {
+        const entries = await readEntries(connection)
+        if (entries.some((entry) => nameKey(entry.name) === nameKey(input.name))) {
+          throw new NamedMasterDuplicateNameError(masterLabel)
+        }
+        const now = new Date()
         const entry: NamedMasterEntry = {
           id: randomUUID(),
           ...input,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
         }
-        await writeEntries([...entries, entry])
+        try {
+          await connection.execute(
+            'INSERT INTO miscellaneous_receipt_item_master (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+            [entry.id, entry.name, now, now],
+          )
+        } catch (error) {
+          if (errorCode(error) === 'ER_DUP_ENTRY') throw new NamedMasterDuplicateNameError(masterLabel)
+          throw error
+        }
         return entry
       }),
     update: (id, input) =>
-      serializeMasterWrite(async () => {
-        const entries = await readEntries()
-        const index = entries.findIndex((entry) => entry.id === id)
-        if (index === -1) throw new NamedMasterNotFoundError(masterLabel)
-        assertUniqueName(entries, input.name, id)
-        const updatedEntry = {
-          ...entries[index],
-          ...input,
-          updatedAt: new Date().toISOString(),
+      withMysqlTransaction(async (connection) => {
+        const entries = await readEntries(connection)
+        const existing = entries.find((entry) => entry.id === id)
+        if (!existing) throw new NamedMasterNotFoundError(masterLabel)
+        if (
+          entries.some(
+            (entry) => entry.id !== id && nameKey(entry.name) === nameKey(input.name),
+          )
+        ) {
+          throw new NamedMasterDuplicateNameError(masterLabel)
         }
-        entries[index] = updatedEntry
-        await writeEntries(entries)
-        return updatedEntry
+        const updatedAt = new Date()
+        try {
+          await connection.execute(
+            'UPDATE miscellaneous_receipt_item_master SET name = ?, updated_at = ? WHERE id = ?',
+            [input.name, updatedAt, id],
+          )
+        } catch (error) {
+          if (errorCode(error) === 'ER_DUP_ENTRY') throw new NamedMasterDuplicateNameError(masterLabel)
+          throw error
+        }
+        return { ...existing, ...input, updatedAt: updatedAt.toISOString() }
       }),
     remove: (id) =>
-      serializeMasterWrite(async () => {
-        const entries = await readEntries()
-        const index = entries.findIndex((entry) => entry.id === id)
-        if (index === -1) throw new NamedMasterNotFoundError(masterLabel)
-        entries.splice(index, 1)
-        await writeEntries(entries)
+      withMysqlTransaction(async (connection) => {
+        const [result] = await connection.execute(
+          'DELETE FROM miscellaneous_receipt_item_master WHERE id = ?',
+          [id],
+        )
+        if (!('affectedRows' in result) || result.affectedRows !== 1) {
+          throw new NamedMasterNotFoundError(masterLabel)
+        }
+      }).catch((error: unknown) => {
+        if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') {
+          throw new NamedMasterInUseError(masterLabel)
+        }
+        throw error
       }),
   }
 }

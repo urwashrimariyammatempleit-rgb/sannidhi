@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { listDeities } from './deityRepository.js'
+import type { RowDataPacket } from 'mysql2'
+import type { PoolConnection } from 'mysql2/promise'
+import { getMysqlPool, withMysqlTransaction } from '../config/mysql.js'
 import { couponFunctionKeys, isValidCouponSerialPrefix } from '../models/coupon.js'
 import type {
   Coupon,
@@ -13,25 +12,29 @@ import type {
   NewCoupon,
   NewCouponGroup,
 } from '../models/coupon.js'
+import { CouponValidationError } from '../validators/couponValidator.js'
 
-const repositoryDirectory = dirname(fileURLToPath(import.meta.url))
-const couponsFilePath = resolve(repositoryDirectory, '../../data/coupons.json')
-const couponGroupsFilePath = resolve(repositoryDirectory, '../../data/coupon-groups.json')
-
-let writeQueue: Promise<void> = Promise.resolve()
-
-type StoredCoupon = Omit<Coupon, 'groupName' | 'deityName'>
-type LegacyStoredCoupon = Omit<
-  StoredCoupon,
-  'serialPrefix' | 'groupId' | 'deityId' | 'functionKey' | 'bhatSevaPaymentRupees'
-> &
-  Partial<
-    Pick<StoredCoupon, 'serialPrefix' | 'groupId' | 'deityId' | 'functionKey' | 'bhatSevaPaymentRupees'>
-  >
-const couponTransactionsFilePath = resolve(
-  repositoryDirectory,
-  '../../data/coupon-transactions.json',
-)
+type CouponRow = RowDataPacket & {
+  id: string
+  serial_prefix: string
+  name_kn: string
+  group_id: string | null
+  group_name: string | null
+  deity_id: string | null
+  deity_name: string | null
+  function_key: string | null
+  bhat_seva_payment: string | number
+  rate: string | number
+  is_active: number | boolean
+  created_at: Date | string
+  updated_at: Date | string
+}
+type CouponGroupRow = RowDataPacket & {
+  id: string
+  name: string
+  created_at: Date | string
+  updated_at: Date | string
+}
 
 export class CouponNotFoundError extends Error {
   constructor() {
@@ -89,332 +92,337 @@ export class CouponGroupInUseError extends Error {
   }
 }
 
-function isCoupon(value: unknown): value is LegacyStoredCoupon {
-  if (typeof value !== 'object' || value === null) return false
-
-  const coupon = value as Record<string, unknown>
-  return (
-    typeof coupon.id === 'string' &&
-    (coupon.serialPrefix === undefined ||
-      (typeof coupon.serialPrefix === 'string' &&
-        isValidCouponSerialPrefix(coupon.serialPrefix.trim().toUpperCase()))) &&
-    typeof coupon.nameKn === 'string' &&
-    (coupon.groupId === undefined || coupon.groupId === null || typeof coupon.groupId === 'string') &&
-    (coupon.deityId === undefined ||
-      coupon.deityId === null ||
-      typeof coupon.deityId === 'string') &&
-    (coupon.functionKey === undefined ||
-      coupon.functionKey === null ||
-      couponFunctionKeys.includes(coupon.functionKey as CouponFunctionKey)) &&
-    (coupon.bhatSevaPaymentRupees === undefined ||
-      (typeof coupon.bhatSevaPaymentRupees === 'number' &&
-        Number.isFinite(coupon.bhatSevaPaymentRupees) &&
-        coupon.bhatSevaPaymentRupees >= 0)) &&
-    typeof coupon.rateRupees === 'number' &&
-    Number.isFinite(coupon.rateRupees) &&
-    typeof coupon.isActive === 'boolean' &&
-    typeof coupon.createdAt === 'string' &&
-    typeof coupon.updatedAt === 'string'
-  )
-}
-
-async function readCouponsFromFile(): Promise<StoredCoupon[]> {
-  let contents: string
-  try {
-    contents = await readFile(couponsFilePath, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
+export class CouponGroupDuplicateNameError extends Error {
+  constructor() {
+    super('A coupon group with this name already exists.')
+    this.name = 'CouponGroupDuplicateNameError'
   }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed) || !parsed.every(isCoupon)) {
-    throw new Error('The local coupons data file has an invalid format.')
-  }
-
-  const usedPrefixes = new Set(
-    parsed
-      .map((coupon) => coupon.serialPrefix?.trim().toUpperCase())
-      .filter((prefix): prefix is string => Boolean(prefix)),
-  )
-  let nextPrefixNumber = 1
-  let needsPrefixMigration = false
-  const coupons: StoredCoupon[] = parsed.map((coupon) => {
-    let serialPrefix = coupon.serialPrefix?.trim().toUpperCase()
-    if (!serialPrefix) {
-      while (usedPrefixes.has(`C${nextPrefixNumber}`)) nextPrefixNumber += 1
-      serialPrefix = `C${nextPrefixNumber}`
-      usedPrefixes.add(serialPrefix)
-      nextPrefixNumber += 1
-      needsPrefixMigration = true
-    }
-    return {
-      ...coupon,
-      serialPrefix,
-      groupId: coupon.groupId ?? null,
-      deityId: coupon.deityId ?? null,
-      functionKey: coupon.functionKey ?? null,
-      bhatSevaPaymentRupees: coupon.bhatSevaPaymentRupees ?? 0,
-    }
-  })
-  const assignedPrefixes = new Set<string>()
-  for (const coupon of coupons) {
-    if (assignedPrefixes.has(coupon.serialPrefix)) {
-      throw new Error(`The local coupons data file contains duplicate serial prefix ${coupon.serialPrefix}.`)
-    }
-    assignedPrefixes.add(coupon.serialPrefix)
-  }
-  if (needsPrefixMigration) await writeCouponsToFile(coupons)
-  return coupons
 }
 
-function isCouponGroup(value: unknown): value is CouponGroup {
-  if (typeof value !== 'object' || value === null) return false
-
-  const group = value as Record<string, unknown>
-  return (
-    typeof group.id === 'string' &&
-    typeof group.name === 'string' &&
-    typeof group.createdAt === 'string' &&
-    typeof group.updatedAt === 'string'
-  )
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
-async function readCouponGroupsFromFile(): Promise<CouponGroup[]> {
-  let contents: string
-  try {
-    contents = await readFile(couponGroupsFilePath, 'utf8')
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
-    throw error
-  }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed) || !parsed.every(isCouponGroup)) {
-    throw new Error('The local coupon groups data file has an invalid format.')
-  }
-
-  return parsed
+function toIsoString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(`${value.replace(' ', 'T')}Z`)
+  if (!Number.isFinite(date.getTime())) throw new Error('The database returned an invalid coupon date.')
+  return date.toISOString()
 }
 
-async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true })
-  const temporaryPath = `${filePath}.${randomUUID()}.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-  })
-  await rename(temporaryPath, filePath)
-}
-
-async function writeCouponsToFile(coupons: StoredCoupon[]): Promise<void> {
-  await writeJsonFile(couponsFilePath, coupons)
-}
-
-async function writeCouponGroupsToFile(groups: CouponGroup[]): Promise<void> {
-  await writeJsonFile(couponGroupsFilePath, groups)
-}
-
-function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const result = writeQueue.then(operation, operation)
-  writeQueue = result.then(
-    () => undefined,
-    () => undefined,
-  )
-  return result
-}
-
-function withNames(
-  coupon: StoredCoupon,
-  groups: CouponGroup[],
-  deities: Array<{ id: string; name: string }>,
-): Coupon {
-  const deityName = deities.find((deity) => deity.id === coupon.deityId)?.name ?? null
+function toCoupon(row: CouponRow): Coupon {
+  const deityName = row.deity_name
   return {
-    ...coupon,
+    id: row.id,
+    serialPrefix: row.serial_prefix,
+    nameKn: row.name_kn,
+    groupId: row.group_id,
+    groupName: row.group_name ?? deityName,
+    deityId: row.deity_id,
     deityName,
-    // Billing and receipts show groupName; fall back to the deity for new coupons.
-    groupName: groups.find((group) => group.id === coupon.groupId)?.name ?? deityName,
+    functionKey: row.function_key as CouponFunctionKey | null,
+    bhatSevaPaymentRupees: Number(row.bhat_seva_payment),
+    rateRupees: Number(row.rate),
+    isActive: Boolean(row.is_active),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   }
 }
 
-function assertUniqueFunctionKey(coupons: StoredCoupon[], key: string | null, selfId?: string) {
-  if (key && coupons.some((item) => item.id !== selfId && item.functionKey === key)) {
-    throw new CouponFunctionKeyConflictError(key)
+function toCouponGroup(row: CouponGroupRow): CouponGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   }
 }
 
-function assertUniqueName(coupons: StoredCoupon[], name: string, selfId?: string) {
-  const normalized = name.trim().toLocaleLowerCase()
-  if (
-    coupons.some(
-      (item) => item.id !== selfId && item.nameKn.trim().toLocaleLowerCase() === normalized,
-    )
-  ) {
+async function readCoupons(executor: PoolConnection | ReturnType<typeof getMysqlPool>): Promise<Coupon[]> {
+  const [rows] = await executor.execute<CouponRow[]>(
+    `SELECT c.id, c.serial_prefix, c.name_kn, c.group_id, g.name AS group_name,
+       c.deity_id, d.name AS deity_name, c.function_key, c.bhat_seva_payment,
+       c.rate, c.is_active, c.created_at, c.updated_at
+     FROM coupons c
+     LEFT JOIN coupon_groups g ON g.id = c.group_id
+     LEFT JOIN deities d ON d.id = c.deity_id`,
+  )
+  return rows.map(toCoupon)
+}
+
+async function readCouponGroups(
+  executor: PoolConnection | ReturnType<typeof getMysqlPool>,
+): Promise<CouponGroup[]> {
+  const [rows] = await executor.execute<CouponGroupRow[]>(
+    'SELECT id, name, created_at, updated_at FROM coupon_groups',
+  )
+  return rows.map(toCouponGroup)
+}
+
+function nameKey(name: string): string {
+  return name.trim().normalize('NFC').toLocaleLowerCase('en-US')
+}
+
+function assertUniqueName(coupons: Coupon[], name: string, selfId?: string): void {
+  const normalized = nameKey(name)
+  if (coupons.some((coupon) => coupon.id !== selfId && nameKey(coupon.nameKn) === normalized)) {
     throw new CouponDuplicateNameError()
   }
 }
 
-function assertUniqueSerialPrefix(coupons: StoredCoupon[], prefix: string, selfId?: string) {
-  if (
-    coupons.some(
-      (coupon) =>
-        coupon.id !== selfId &&
-        coupon.serialPrefix.toUpperCase() === prefix.toUpperCase(),
-    )
-  ) {
+function assertUniqueFunctionKey(
+  coupons: Coupon[],
+  key: string | null,
+  selfId?: string,
+): void {
+  if (key && coupons.some((coupon) => coupon.id !== selfId && coupon.functionKey === key)) {
+    throw new CouponFunctionKeyConflictError(key)
+  }
+}
+
+function assertUniqueSerialPrefix(coupons: Coupon[], prefix: string, selfId?: string): void {
+  if (coupons.some((coupon) => coupon.id !== selfId && coupon.serialPrefix.toUpperCase() === prefix.toUpperCase())) {
     throw new CouponSerialPrefixConflictError(prefix)
   }
 }
 
-export function listCoupons(): Promise<Coupon[]> {
-  return serializeWrite(async () => {
-    const [coupons, groups, deities] = await Promise.all([
-      readCouponsFromFile(),
-      readCouponGroupsFromFile(),
-      listDeities(),
-    ])
-    return coupons.map((coupon) => withNames(coupon, groups, deities))
-  })
+function assertValidInput(input: NewCoupon): void {
+  if (!isValidCouponSerialPrefix(input.serialPrefix.trim().toUpperCase())) {
+    throw new CouponValidationError('Coupon serial prefix must look like C1 or C8.')
+  }
+  if (typeof input.nameKn !== 'string' || !input.nameKn.trim() || input.nameKn.length > 120) {
+    throw new CouponValidationError('Coupon name must contain 1 to 120 characters.')
+  }
+  if (typeof input.deityId !== 'string' || !input.deityId.trim()) {
+    throw new CouponValidationError('Select a deity.')
+  }
+  if (input.functionKey !== null && !couponFunctionKeys.includes(input.functionKey)) {
+    throw new CouponValidationError('Function key must be between F1 and F12.')
+  }
+  if (!Number.isFinite(input.bhatSevaPaymentRupees) || input.bhatSevaPaymentRupees < 0) {
+    throw new CouponValidationError('Bhat Seva payment must be a non-negative number of rupees.')
+  }
+  if (!Number.isFinite(input.rateRupees) || input.rateRupees < 0 || typeof input.isActive !== 'boolean') {
+    throw new CouponValidationError('Coupon rate or active status is invalid.')
+  }
 }
 
-export function listCouponGroups(): Promise<CouponGroup[]> {
-  return readCouponGroupsFromFile()
+async function lockCouponRows(connection: PoolConnection): Promise<void> {
+  await connection.execute('SELECT id FROM coupons FOR UPDATE')
 }
 
-export function addCoupon(input: NewCoupon): Promise<Coupon> {
-  return serializeWrite(async () => {
-    const coupons = await readCouponsFromFile()
-    const deities = await listDeities()
-    if (!deities.some((deity) => deity.id === input.deityId)) {
-      throw new CouponDeityNotFoundError()
-    }
+export async function listCoupons(): Promise<Coupon[]> {
+  return readCoupons(getMysqlPool())
+}
+
+export async function listCouponGroups(): Promise<CouponGroup[]> {
+  return (await readCouponGroups(getMysqlPool())).sort((left, right) => left.name.localeCompare(right.name))
+}
+
+export async function addCoupon(input: NewCoupon): Promise<Coupon> {
+  assertValidInput(input)
+  const prefix = input.serialPrefix.trim().toUpperCase()
+  return withMysqlTransaction(async (connection) => {
+    await lockCouponRows(connection)
+    const coupons = await readCoupons(connection)
+    const [deities] = await connection.execute<Array<RowDataPacket & { id: string }>>(
+      'SELECT id FROM deities WHERE id = ?',
+      [input.deityId],
+    )
+    if (!deities[0]) throw new CouponDeityNotFoundError()
     assertUniqueName(coupons, input.nameKn)
     assertUniqueFunctionKey(coupons, input.functionKey)
-    assertUniqueSerialPrefix(coupons, input.serialPrefix)
-
-    const now = new Date().toISOString()
-    const coupon: StoredCoupon = {
+    assertUniqueSerialPrefix(coupons, prefix)
+    const now = new Date()
+    const coupon: Coupon = {
       id: randomUUID(),
-      ...input,
+      serialPrefix: prefix,
+      nameKn: input.nameKn.trim().normalize('NFC'),
       groupId: null,
-      createdAt: now,
-      updatedAt: now,
+      groupName: null,
+      deityId: input.deityId,
+      deityName: null,
+      functionKey: input.functionKey,
+      bhatSevaPaymentRupees: Math.round(input.bhatSevaPaymentRupees * 100) / 100,
+      rateRupees: Math.round(input.rateRupees * 100) / 100,
+      isActive: input.isActive,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     }
-
-    await writeCouponsToFile([...coupons, coupon])
-    return withNames(coupon, [], deities)
+    try {
+      await connection.execute(
+        `INSERT INTO coupons
+         (id, serial_prefix, name_kn, group_id, group_name_snapshot, deity_id,
+          deity_name_snapshot, function_key, bhat_seva_payment, rate, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        [
+          coupon.id,
+          coupon.serialPrefix,
+          coupon.nameKn,
+          coupon.deityId,
+          coupon.functionKey,
+          coupon.bhatSevaPaymentRupees.toFixed(2),
+          coupon.rateRupees.toFixed(2),
+          coupon.isActive,
+          now,
+          now,
+        ],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') {
+        const latest = await readCoupons(connection)
+        assertUniqueSerialPrefix(latest, prefix)
+        assertUniqueFunctionKey(latest, input.functionKey)
+      }
+      if (errorCode(error) === 'ER_NO_REFERENCED_ROW_2') throw new CouponDeityNotFoundError()
+      throw error
+    }
+    return (await readCoupons(connection)).find((record) => record.id === coupon.id) ?? coupon
   })
 }
 
-export function editCoupon(id: string, update: CouponUpdate): Promise<Coupon> {
-  return serializeWrite(async () => {
-    const coupons = await readCouponsFromFile()
-    const groups = await readCouponGroupsFromFile()
-    const deities = await listDeities()
-    const index = coupons.findIndex((coupon) => coupon.id === id)
-    if (index === -1) throw new CouponNotFoundError()
-
-    const updatedCoupon: StoredCoupon = {
-      ...coupons[index],
+export async function editCoupon(id: string, update: CouponUpdate): Promise<Coupon> {
+  return withMysqlTransaction(async (connection) => {
+    await lockCouponRows(connection)
+    const coupons = await readCoupons(connection)
+    const existing = coupons.find((coupon) => coupon.id === id)
+    if (!existing) throw new CouponNotFoundError()
+    const groups = await readCouponGroups(connection)
+    const updated: Coupon = {
+      ...existing,
       ...update,
+      serialPrefix: update.serialPrefix?.trim().toUpperCase() ?? existing.serialPrefix,
+      nameKn: update.nameKn?.trim().normalize('NFC') ?? existing.nameKn,
+      groupId: update.groupId ?? existing.groupId,
+      groupName: existing.groupName,
       updatedAt: new Date().toISOString(),
     }
-    if (updatedCoupon.groupId && !groups.some((group) => group.id === updatedCoupon.groupId)) {
+    if (updated.groupId && !groups.some((group) => group.id === updated.groupId)) {
       throw new CouponGroupNotFoundError()
     }
-    if (update.deityId !== undefined && !deities.some((deity) => deity.id === update.deityId)) {
-      throw new CouponDeityNotFoundError()
+    if (update.deityId !== undefined) {
+      const [deities] = await connection.execute<Array<RowDataPacket & { id: string }>>(
+        'SELECT id FROM deities WHERE id = ?',
+        [update.deityId],
+      )
+      if (!deities[0]) throw new CouponDeityNotFoundError()
     }
-    if (update.nameKn !== undefined) assertUniqueName(coupons, updatedCoupon.nameKn, id)
-    if (update.serialPrefix !== undefined) {
-      assertUniqueSerialPrefix(coupons, updatedCoupon.serialPrefix, id)
+    if (update.nameKn !== undefined) assertUniqueName(coupons, updated.nameKn, id)
+    if (update.serialPrefix !== undefined) assertUniqueSerialPrefix(coupons, updated.serialPrefix, id)
+    if (update.functionKey !== undefined) assertUniqueFunctionKey(coupons, updated.functionKey, id)
+    const groupName = groups.find((group) => group.id === updated.groupId)?.name ?? null
+    const now = new Date(updated.updatedAt)
+    try {
+      await connection.execute(
+        `UPDATE coupons SET serial_prefix = ?, name_kn = ?, group_id = ?,
+         group_name_snapshot = ?, deity_id = ?, deity_name_snapshot = ?, function_key = ?,
+         bhat_seva_payment = ?, rate = ?, is_active = ?, updated_at = ? WHERE id = ?`,
+        [
+          updated.serialPrefix,
+          updated.nameKn,
+          updated.groupId,
+          groupName,
+          updated.deityId,
+          updated.deityName,
+          updated.functionKey,
+          updated.bhatSevaPaymentRupees.toFixed(2),
+          updated.rateRupees.toFixed(2),
+          updated.isActive,
+          now,
+          id,
+        ],
+      )
+    } catch (error) {
+      if (errorCode(error) === 'ER_DUP_ENTRY') {
+        const latest = await readCoupons(connection)
+        assertUniqueSerialPrefix(latest, updated.serialPrefix, id)
+        assertUniqueFunctionKey(latest, updated.functionKey, id)
+      }
+      if (errorCode(error) === 'ER_NO_REFERENCED_ROW_2') {
+        if (updated.deityId && !coupons.some((coupon) => coupon.deityId === updated.deityId)) {
+          throw new CouponDeityNotFoundError()
+        }
+        throw new CouponGroupNotFoundError()
+      }
+      throw error
     }
-    if (update.functionKey !== undefined) {
-      assertUniqueFunctionKey(coupons, updatedCoupon.functionKey, id)
-    }
-
-    coupons[index] = updatedCoupon
-    await writeCouponsToFile(coupons)
-    return withNames(updatedCoupon, groups, deities)
+    return (await readCoupons(connection)).find((record) => record.id === id) ?? updated
   })
 }
 
-async function couponHasTransactions(couponId: string): Promise<boolean> {
-  let contents: string
+export async function removeCoupon(id: string): Promise<void> {
   try {
-    contents = await readFile(couponTransactionsFilePath, 'utf8')
+    await withMysqlTransaction(async (connection) => {
+      const [result] = await connection.execute('DELETE FROM coupons WHERE id = ?', [id])
+      if (!('affectedRows' in result) || result.affectedRows !== 1) throw new CouponNotFoundError()
+    })
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new CouponInUseError()
     throw error
   }
-
-  const parsed: unknown = JSON.parse(contents)
-  if (!Array.isArray(parsed)) return false
-  return parsed.some(
-    (transaction: { items?: Array<{ couponId?: string }> }) =>
-      Array.isArray(transaction?.items) &&
-      transaction.items.some((item) => item?.couponId === couponId),
-  )
 }
 
-export function removeCoupon(id: string): Promise<void> {
-  return serializeWrite(async () => {
-    const coupons = await readCouponsFromFile()
-    const index = coupons.findIndex((coupon) => coupon.id === id)
-    if (index === -1) throw new CouponNotFoundError()
-    if (await couponHasTransactions(id)) throw new CouponInUseError()
-
-    coupons.splice(index, 1)
-    await writeCouponsToFile(coupons)
-  })
+export async function addCouponGroup(input: NewCouponGroup): Promise<CouponGroup> {
+  const name = input.name.trim().normalize('NFC')
+  if (!name || name.length > 120) {
+    throw new CouponValidationError('Coupon group name must contain 1 to 120 characters.')
+  }
+  const now = new Date()
+  const group: CouponGroup = {
+    id: randomUUID(),
+    name,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  }
+  try {
+    await withMysqlTransaction(async (connection) => {
+      await connection.execute(
+        'INSERT INTO coupon_groups (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        [group.id, group.name, now, now],
+      )
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_DUP_ENTRY') throw new CouponGroupDuplicateNameError()
+    throw error
+  }
+  return group
 }
 
-export function addCouponGroup(input: NewCouponGroup): Promise<CouponGroup> {
-  return serializeWrite(async () => {
-    const groups = await readCouponGroupsFromFile()
-    const now = new Date().toISOString()
-    const group: CouponGroup = {
-      id: randomUUID(),
-      ...input,
-      createdAt: now,
-      updatedAt: now,
-    }
-    await writeCouponGroupsToFile([...groups, group])
-    return group
-  })
+export async function editCouponGroup(id: string, update: CouponGroupUpdate): Promise<CouponGroup> {
+  const name = update.name?.trim().normalize('NFC')
+  if (!name || name.length > 120) {
+    throw new CouponValidationError('Coupon group name must contain 1 to 120 characters.')
+  }
+  const updatedAt = new Date()
+  try {
+    await withMysqlTransaction(async (connection) => {
+      const [result] = await connection.execute(
+        'UPDATE coupon_groups SET name = ?, updated_at = ? WHERE id = ?',
+        [name, updatedAt, id],
+      )
+      if (!('affectedRows' in result) || result.affectedRows !== 1) throw new CouponGroupNotFoundError()
+      await connection.execute(
+        'UPDATE coupons SET group_name_snapshot = ?, updated_at = ? WHERE group_id = ?',
+        [name, updatedAt, id],
+      )
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_DUP_ENTRY') throw new CouponGroupDuplicateNameError()
+    throw error
+  }
+  const group = (await readCouponGroups(getMysqlPool())).find((record) => record.id === id)
+  if (!group) throw new CouponGroupNotFoundError()
+  return group
 }
 
-export function editCouponGroup(id: string, update: CouponGroupUpdate): Promise<CouponGroup> {
-  return serializeWrite(async () => {
-    const groups = await readCouponGroupsFromFile()
-    const index = groups.findIndex((group) => group.id === id)
-    if (index === -1) throw new CouponGroupNotFoundError()
-
-    const updatedGroup = {
-      ...groups[index],
-      ...update,
-      updatedAt: new Date().toISOString(),
-    }
-    groups[index] = updatedGroup
-    await writeCouponGroupsToFile(groups)
-    return updatedGroup
-  })
-}
-
-export function removeCouponGroup(id: string): Promise<void> {
-  return serializeWrite(async () => {
-    const [groups, coupons] = await Promise.all([
-      readCouponGroupsFromFile(),
-      readCouponsFromFile(),
-    ])
-    const groupIndex = groups.findIndex((group) => group.id === id)
-    if (groupIndex === -1) throw new CouponGroupNotFoundError()
-    if (coupons.some((coupon) => coupon.groupId === id)) {
-      throw new CouponGroupInUseError()
-    }
-
-    groups.splice(groupIndex, 1)
-    await writeCouponGroupsToFile(groups)
-  })
+export async function removeCouponGroup(id: string): Promise<void> {
+  try {
+    await withMysqlTransaction(async (connection) => {
+      const [result] = await connection.execute('DELETE FROM coupon_groups WHERE id = ?', [id])
+      if (!('affectedRows' in result) || result.affectedRows !== 1) throw new CouponGroupNotFoundError()
+    })
+  } catch (error) {
+    if (errorCode(error) === 'ER_ROW_IS_REFERENCED_2') throw new CouponGroupInUseError()
+    throw error
+  }
 }
