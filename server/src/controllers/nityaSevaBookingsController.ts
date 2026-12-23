@@ -10,8 +10,18 @@ import {
 import { getSevedarById, SevedarNotFoundError } from '../services/sevedarRepository.js'
 import { parseNityaSevaBooking } from '../validators/nityaSevaBookingValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
 export async function getNityaSevaBookingHistory(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
   const sevedarId = typeof request.query.sevedarId === 'string' ? request.query.sevedarId : ''
   if (!sevedarId) {
     response.status(400).json({ error: 'A Sevedar ID is required to load booking history.' })
@@ -19,11 +29,16 @@ export async function getNityaSevaBookingHistory(request: Request, response: Res
   }
   if (!(await getSevedarById(sevedarId))) throw new SevedarNotFoundError()
 
-  response.json({ bookings: await listNityaSevaBookingsForSevedar(sevedarId) })
+  respondWithPagination(response, 'bookings', await listNityaSevaBookingsForSevedar(sevedarId), pagination)
 }
 
-export async function getNityaSevaBookingsReport(_request: Request, response: Response) {
-  response.json({ bookings: await listNityaSevaBookings() })
+export async function getNityaSevaBookingsReport(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'bookings', await listNityaSevaBookings(), pagination)
 }
 
 function isDateKey(value: unknown): value is string {

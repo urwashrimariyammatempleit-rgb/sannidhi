@@ -9,9 +9,19 @@ import {
   parseNewCouponTransaction,
 } from '../validators/couponTransactionValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
-export async function getCouponTransactions(_request: Request, response: Response) {
-  response.json({ transactions: await listCouponTransactions() })
+export async function getCouponTransactions(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'transactions', await listCouponTransactions(), pagination)
 }
 
 export async function createTransaction(request: Request, response: Response) {

@@ -7,9 +7,19 @@ import {
 } from '../services/donationBookingRepository.js'
 import { parseDonationBooking } from '../validators/donationBookingValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
-export async function getDonationBookings(_request: Request, response: Response) {
-  response.json({ bookings: await listDonationBookings() })
+export async function getDonationBookings(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'bookings', await listDonationBookings(), pagination)
 }
 
 export async function getDonationBooking(

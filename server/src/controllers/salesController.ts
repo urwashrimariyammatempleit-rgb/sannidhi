@@ -16,6 +16,11 @@ import {
   SalesValidationError,
 } from '../validators/salesValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
 function readId(request: Request): string {
   const id = request.params.id
@@ -46,8 +51,13 @@ export async function removeSalesItem(request: Request, response: Response) {
   response.json({ deleted: true })
 }
 
-export async function getSalesTransactions(_request: Request, response: Response) {
-  response.json({ transactions: await listSalesTransactions() })
+export async function getSalesTransactions(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'transactions', await listSalesTransactions(), pagination)
 }
 
 export async function postSalesTransaction(request: Request, response: Response) {

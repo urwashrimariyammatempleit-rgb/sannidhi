@@ -9,22 +9,30 @@ import {
 import { getSevedarById, SevedarNotFoundError } from '../services/sevedarRepository.js'
 import { parseShashwathaSevaBooking } from '../validators/shashwathaSevaBookingValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
 export async function getShashwathaSevaBookingHistory(
   request: Request,
   response: Response,
 ) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
   const sevedarId =
     typeof request.query.sevedarId === 'string' ? request.query.sevedarId : ''
   if (!sevedarId) {
-    response.json({ bookings: await listShashwathaSevaBookings() })
+    respondWithPagination(response, 'bookings', await listShashwathaSevaBookings(), pagination)
     return
   }
   if (!(await getSevedarById(sevedarId))) throw new SevedarNotFoundError()
 
-  response.json({
-    bookings: await listShashwathaSevaBookingsForSevedar(sevedarId),
-  })
+  respondWithPagination(response, 'bookings', await listShashwathaSevaBookingsForSevedar(sevedarId), pagination)
 }
 
 export async function getShashwathaSevaBooking(

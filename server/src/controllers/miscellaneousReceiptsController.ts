@@ -7,9 +7,19 @@ import {
 } from '../services/miscellaneousReceiptRepository.js'
 import { parseMiscellaneousReceipt } from '../validators/miscellaneousReceiptValidator.js'
 import { getSessionUser } from '../middleware/auth.js'
+import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
 
-export async function getMiscellaneousReceipts(_request: Request, response: Response) {
-  response.json({ receipts: await listMiscellaneousReceipts() })
+export async function getMiscellaneousReceipts(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'receipts', await listMiscellaneousReceipts(), pagination)
 }
 
 export async function getMiscellaneousReceipt(

@@ -1,6 +1,11 @@
 import type { Request, Response } from 'express'
 import { getSessionUser } from '../middleware/auth.js'
 import {
+  invalidPaginationMessage,
+  parsePagination,
+  respondWithPagination,
+} from '../utils/pagination.js'
+import {
   createHallBooking,
   getHallBookedDates,
   listHallBookings,
@@ -10,8 +15,13 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-export async function getHallBookings(_request: Request, response: Response) {
-  response.json({ bookings: await listHallBookings() })
+export async function getHallBookings(request: Request, response: Response) {
+  const pagination = parsePagination(request.query)
+  if (pagination === null) {
+    response.status(400).json({ error: invalidPaginationMessage })
+    return
+  }
+  respondWithPagination(response, 'bookings', await listHallBookings(), pagination)
 }
 
 export async function getBookedDates(request: Request, response: Response) {
