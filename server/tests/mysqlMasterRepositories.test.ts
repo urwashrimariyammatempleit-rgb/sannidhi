@@ -110,6 +110,7 @@ import {
 } from '../src/services/userRepository.js'
 import {
   createSalesTransaction,
+  listSalesTransactions,
   SalesTransactionConflictError,
 } from '../src/services/salesTransactionRepository.js'
 import type { NewSalesTransaction } from '../src/models/sales.js'
@@ -401,6 +402,130 @@ test('miscellaneous receipts persist partial payments and encrypted account snap
   await assert.rejects(
     createMiscellaneousReceipt({ ...input, amountReceivedRupees: 75 }, user.id),
     MiscellaneousReceiptConflictError,
+  )
+})
+
+test('donation, miscellaneous, coupon, and sales billing is concurrent, idempotent, and cancellable', { skip: !enabled }, async () => {
+  const [users] = await getMysqlPool().execute<Array<RowDataPacket & { id: string }>>(
+    'SELECT id FROM users ORDER BY id LIMIT 2',
+  )
+  const coupon = (await listCoupons()).find((record) => record.isActive)
+  const donationType = (await listDonationTypes())[0]
+  const miscItem = (await miscellaneousReceiptItemsRepository.list())[0]
+  const salesItem = (await listSalesItems()).find((record) => record.isActive)
+  assert.equal(users.length, 2)
+  assert.ok(coupon)
+  assert.ok(donationType)
+  assert.ok(miscItem)
+  assert.ok(salesItem)
+
+  const sevedar = await addSevedar({
+    firstName: 'Local',
+    lastName: `Concurrent-${randomUUID()}`,
+    primaryMobile: `${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+    address: 'Local integration test',
+  })
+  const suffix = randomUUID()
+  const couponInput = {
+    idempotencyKey: `mysql-concurrent-coupon-${suffix}`,
+    paymentMethod: 'cash' as const,
+    bankId: null,
+    items: [{ couponId: coupon.id, quantity: 1 }],
+  }
+  const donationInput = {
+    idempotencyKey: `mysql-concurrent-donation-${suffix}`,
+    sevedarId: sevedar.id,
+    donationIn: 'AMOUNT' as const,
+    remarks: 'Local integration test',
+    paymentMode: 'CASH' as const,
+    items: [{ donationTypeId: donationType.id, amountRupees: 11 }],
+  }
+  const miscellaneousInput = {
+    idempotencyKey: `mysql-concurrent-misc-${suffix}`,
+    sevedarId: sevedar.id,
+    remarks: 'Local integration test',
+    paymentMode: 'CASH' as const,
+    amountReceivedRupees: 12,
+    items: [{ itemId: miscItem.id, amountRupees: 12 }],
+  }
+  const salesInput = {
+    idempotencyKey: `mysql-concurrent-sales-${suffix}`,
+    paymentMethod: 'cash' as const,
+    items: [{ salesItemId: salesItem.id, quantity: 1 }],
+  }
+
+  const [couponPair, donationPair, miscellaneousPair, salesPair] = await Promise.all([
+    Promise.all(users.map((user) => createCouponTransaction(
+      { ...couponInput, idempotencyKey: `${couponInput.idempotencyKey}-${user.id}` },
+      user.id,
+    ))),
+    Promise.all(users.map((user) => createDonationBooking(
+      { ...donationInput, idempotencyKey: `${donationInput.idempotencyKey}-${user.id}` },
+      user.id,
+    ))),
+    Promise.all(users.map((user) => createMiscellaneousReceipt(
+      { ...miscellaneousInput, idempotencyKey: `${miscellaneousInput.idempotencyKey}-${user.id}` },
+      user.id,
+    ))),
+    Promise.all(users.map((user) => createSalesTransaction(
+      { ...salesInput, idempotencyKey: `${salesInput.idempotencyKey}-${user.id}` },
+      user.id,
+    ))),
+  ])
+  for (const [index, result] of couponPair.entries()) {
+    assert.equal(result.created, true)
+    assert.equal(result.transaction.createdByUserId, users[index].id)
+  }
+  for (const [index, result] of donationPair.entries()) {
+    assert.equal(result.created, true)
+    assert.equal(result.booking.createdByUserId, users[index].id)
+  }
+  for (const [index, result] of miscellaneousPair.entries()) {
+    assert.equal(result.created, true)
+    assert.equal(result.receipt.createdByUserId, users[index].id)
+  }
+  for (const [index, result] of salesPair.entries()) {
+    assert.equal(result.created, true)
+    assert.equal(result.transaction.createdByUserId, users[index].id)
+  }
+  assert.equal(new Set(couponPair.map((result) => result.transaction.receiptNumber)).size, 2)
+  assert.equal(new Set(donationPair.map((result) => result.booking.receiptNumber)).size, 2)
+  assert.equal(new Set(miscellaneousPair.map((result) => result.receipt.receiptNumber)).size, 2)
+  assert.equal(new Set(salesPair.map((result) => result.transaction.receiptNumber)).size, 2)
+
+  const repeatedCouponInput = { ...couponInput, idempotencyKey: `mysql-repeat-coupon-${suffix}` }
+  const repeatedCoupon = await Promise.all([
+    createCouponTransaction(repeatedCouponInput, users[0].id),
+    createCouponTransaction(repeatedCouponInput, users[1].id),
+  ])
+  assert.deepEqual(repeatedCoupon.map((result) => result.created).sort(), [false, true])
+  assert.equal(repeatedCoupon[0].transaction.receiptNumber, repeatedCoupon[1].transaction.receiptNumber)
+
+  for (const [module, id] of [
+    ['coupons', couponPair[0].transaction.id],
+    ['donation', donationPair[0].booking.id],
+    ['miscellaneous', miscellaneousPair[0].receipt.id],
+    ['sales', salesPair[0].transaction.id],
+  ] as const) {
+    const cancelled = await cancelReceipt(module, id, users[0].id, 'Local integration test cancellation')
+    assert.equal(cancelled.status, 'CANCELLED')
+    assert.equal(cancelled.cancelledByUserId, users[0].id)
+  }
+  assert.equal(
+    (await listCouponTransactions()).find((record) => record.id === couponPair[0].transaction.id)?.status,
+    'CANCELLED',
+  )
+  assert.equal(
+    (await listDonationBookings()).find((record) => record.id === donationPair[0].booking.id)?.status,
+    'CANCELLED',
+  )
+  assert.equal(
+    (await listMiscellaneousReceipts()).find((record) => record.id === miscellaneousPair[0].receipt.id)?.status,
+    'CANCELLED',
+  )
+  assert.equal(
+    (await listSalesTransactions()).find((record) => record.id === salesPair[0].transaction.id)?.status,
+    'CANCELLED',
   )
 })
 
@@ -843,6 +968,12 @@ test('a failed billing transaction rolls back its financial receipt', { skip: !e
          VALUES (?, 'TEST', ?, 2026, UTC_TIMESTAMP(3), '1.00', 'ACTIVE')`,
         [id, `R-${id}`],
       )
+      await connection.execute(
+        `INSERT INTO receipt_payments
+         (id, receipt_id, mode, total_amount, amount_received, balance_amount, payment_status, created_at)
+         VALUES (?, ?, 'CASH', '1.00', '1.00', '0.00', 'PAID', UTC_TIMESTAMP(3))`,
+        [randomUUID(), id],
+      )
       throw new Error('force transaction rollback')
     }),
     /force transaction rollback/,
@@ -852,6 +983,11 @@ test('a failed billing transaction rolls back its financial receipt', { skip: !e
     [id],
   )
   assert.equal(Number(rows[0].record_count), 0)
+  const [paymentRows] = await getMysqlPool().execute<Array<RowDataPacket & { record_count: number }>>(
+    'SELECT COUNT(*) AS record_count FROM receipt_payments WHERE receipt_id = ?',
+    [id],
+  )
+  assert.equal(Number(paymentRows[0].record_count), 0)
 })
 
 after(async () => closeMysqlPool())

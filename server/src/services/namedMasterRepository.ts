@@ -65,12 +65,7 @@ function errorCode(error: unknown): string | undefined {
 
 export function createNamedMasterRepository(
   masterLabel: string,
-  dataFileName: string,
 ): NamedMasterRepository {
-  if (dataFileName !== 'miscellaneous-receipt-items.json') {
-    throw new Error('Unsupported named master repository.')
-  }
-
   async function readEntries(connection?: PoolConnection): Promise<NamedMasterEntry[]> {
     const executor = connection ?? getMysqlPool()
     const [rows] = await executor.execute<NamedMasterRow[]>(
@@ -148,7 +143,4 @@ export function createNamedMasterRepository(
   }
 }
 
-export const miscellaneousReceiptItemsRepository = createNamedMasterRepository(
-  'miscellaneous receipt item',
-  'miscellaneous-receipt-items.json',
-)
+export const miscellaneousReceiptItemsRepository = createNamedMasterRepository('miscellaneous receipt item')
