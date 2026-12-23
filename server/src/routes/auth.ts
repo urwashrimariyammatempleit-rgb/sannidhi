@@ -14,6 +14,7 @@ import {
   updateUser,
 } from '../services/userRepository.js'
 import { getSessionUser, requireAdmin } from '../middleware/auth.js'
+import { loginRateLimiter } from '../middleware/loginRateLimit.js'
 import {
   parseLogin,
   parseNewUser,
@@ -38,7 +39,7 @@ authRouter.post('/setup', async (request, response) => {
   response.status(201).json(await createInitialAdministrator(input))
 })
 
-authRouter.post('/login', async (request, response) => {
+authRouter.post('/login', loginRateLimiter, async (request, response) => {
   const { username, password } = parseLogin(request.body)
   response.json(await login(username, password))
 })
