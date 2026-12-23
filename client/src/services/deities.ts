@@ -1,8 +1,6 @@
 import type { Deity, DeityUpdate, NewDeity } from '@/types/deity'
-
-export const apiBaseUrl = (
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api'
-).replace(/\/$/, '')
+import { apiBaseUrl } from '@/services/api'
+export { apiBaseUrl } from '@/services/api'
 const deitiesUrl = `${apiBaseUrl}/deities`
 
 export class DeityApiError extends Error {

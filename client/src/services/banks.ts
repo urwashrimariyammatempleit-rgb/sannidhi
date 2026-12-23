@@ -1,9 +1,6 @@
 import type { Bank, BankUpdate, NewBank } from '@/types/bank'
+import { apiBaseUrl } from '@/services/api'
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api').replace(
-  /\/$/,
-  '',
-)
 const banksUrl = `${apiBaseUrl}/banks`
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {

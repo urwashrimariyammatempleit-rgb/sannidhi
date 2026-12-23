@@ -1,4 +1,4 @@
-import { apiBaseUrl } from '@/services/deities'
+import { apiBaseUrl, serverUnavailableMessage } from '@/services/api'
 import type {
   ErpModuleOption,
   NewStaffUser,
@@ -43,7 +43,13 @@ if (typeof window !== 'undefined' && !('__templeAuthFetch' in window)) {
     const token = getStoredToken()
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
-    const response = await originalFetch(input, { ...init, headers })
+    let response: Response
+    try {
+      response = await originalFetch(input, { ...init, headers })
+    } catch (error) {
+      if (error instanceof TypeError) throw new Error(serverUnavailableMessage)
+      throw error
+    }
     const isAuthEndpoint = url.startsWith(`${apiBaseUrl}/auth/`) && !url.endsWith('/auth/me')
     if (response.status === 401 && !isAuthEndpoint) {
       clearToken()

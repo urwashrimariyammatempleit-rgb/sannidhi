@@ -5,11 +5,8 @@ import type {
   SalesItemUpdate,
   SalesTransaction,
 } from '@/types/sales'
+import { apiBaseUrl } from '@/services/api'
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api').replace(
-  /\/$/,
-  '',
-)
 const salesItemsUrl = `${apiBaseUrl}/sales-items`
 const salesTransactionsUrl = `${apiBaseUrl}/sales-transactions`
 
