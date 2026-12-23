@@ -79,7 +79,7 @@ import {
 } from '../src/services/nityaSevaBookingRepository.js'
 import { miscellaneousReceiptItemsRepository } from '../src/services/namedMasterRepository.js'
 import { addSevedar } from '../src/services/sevedarRepository.js'
-import { encryptSensitiveField } from '../src/utils/sensitiveData.js'
+import { encryptSensitiveField, loadSensitiveDataKey } from '../src/utils/sensitiveData.js'
 import {
   createSalesItem,
   deleteSalesItem,
@@ -116,6 +116,9 @@ import {
 import type { NewSalesTransaction } from '../src/models/sales.js'
 
 const enabled = process.env.RUN_MYSQL_TESTS === 'true'
+if (enabled) {
+  await loadSensitiveDataKey()
+}
 if (
   enabled &&
   (!['127.0.0.1', 'localhost', '::1'].includes(process.env.DB_HOST?.toLowerCase() ?? '') ||

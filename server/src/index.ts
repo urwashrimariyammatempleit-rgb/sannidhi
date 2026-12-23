@@ -1,5 +1,6 @@
 import cors from 'cors'
 import express from 'express'
+import { closeMysqlPool } from './config/mysql.js'
 import { authenticate, authorizeModules } from './middleware/auth.js'
 import { errorHandler } from './middleware/errorHandler.js'
 import { authRouter, userPermissionsRouter, usersRouter } from './routes/auth.js'
@@ -24,9 +25,11 @@ import dashboardRouter from './routes/dashboard.js'
 import hallSettingsRouter from './routes/hallSettings.js'
 import hallBookingsRouter from './routes/hallBookings.js'
 import receiptCancellationsRouter from './routes/receiptCancellations.js'
+import { loadSensitiveDataKey } from './utils/sensitiveData.js'
 
 const app = express()
 const port = Number(process.env.PORT ?? 4000)
+const host = '127.0.0.1'
 const configuredOrigins = (process.env.CLIENT_ORIGINS ?? '')
   .split(',')
   .map((origin) => origin.trim())
@@ -50,6 +53,7 @@ app.use(
 )
 app.use(express.json())
 app.use('/health', healthRouter)
+app.use('/api/health', healthRouter)
 app.use('/api', authenticate, authorizeModules)
 app.use('/api/auth', authRouter)
 app.use('/api/users', usersRouter)
@@ -76,6 +80,43 @@ app.use('/api/hall-bookings', hallBookingsRouter)
 app.use('/api/receipt-cancellations', receiptCancellationsRouter)
 app.use(errorHandler)
 
-app.listen(port, () => {
-  console.info(`Temple ERP API listening on port ${port}`)
+async function startServer() {
+  await loadSensitiveDataKey()
+  app.set('trust proxy', 'loopback')
+  const server = app.listen(port, host, () => {
+    console.info(`Temple ERP API listening on ${host}:${port}`)
+  })
+
+  let shuttingDown = false
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.info(`Received ${signal}; shutting down Temple ERP API.`)
+    const timeout = setTimeout(() => {
+      console.error('Graceful shutdown timed out.')
+      process.exitCode = 1
+      server.closeAllConnections()
+    }, 10_000)
+    timeout.unref()
+    server.close((error) => {
+      clearTimeout(timeout)
+      if (error) {
+        console.error('HTTP server shutdown failed.')
+        process.exitCode = 1
+      }
+      void closeMysqlPool().catch(() => {
+        console.error('MySQL pool shutdown failed.')
+        process.exitCode = 1
+      })
+    })
+  }
+
+  process.once('SIGINT', () => shutdown('SIGINT'))
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
+}
+
+void startServer().catch((error: unknown) => {
+  console.error('Temple ERP API failed to start.')
+  if (error instanceof Error) console.error(error.message)
+  process.exitCode = 1
 })
