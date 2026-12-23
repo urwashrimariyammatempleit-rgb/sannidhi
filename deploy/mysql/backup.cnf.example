@@ -1,0 +1,6 @@
+[client]
+host=127.0.0.1
+port=3306
+user=temple_erp_backup
+password=REPLACE_WITH_A_RANDOM_PASSWORD
+default-character-set=utf8mb4

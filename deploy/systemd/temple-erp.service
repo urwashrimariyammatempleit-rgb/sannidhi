@@ -1,0 +1,30 @@
+[Unit]
+Description=Sri Mariyamma Temple ERP (PM2 Runtime)
+Wants=network-online.target
+After=network-online.target mysql.service nginx.service
+Requires=mysql.service nginx.service
+
+[Service]
+Type=simple
+User=temple-erp
+Group=temple-erp
+WorkingDirectory=/opt/temple-erp/current
+EnvironmentFile=/etc/temple-erp/erp.env
+Environment=PM2_HOME=/var/lib/temple-erp/pm2
+Environment=TZ=Asia/Kolkata
+StateDirectory=temple-erp
+StateDirectoryMode=0750
+ExecStart=/usr/bin/pm2-runtime start /opt/temple-erp/current/deploy/pm2/ecosystem.config.cjs --env production
+Restart=always
+RestartSec=5s
+TimeoutStopSec=30s
+KillMode=mixed
+LimitNOFILE=65535
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

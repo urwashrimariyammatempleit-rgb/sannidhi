@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "id": "lock-monthly-backups-indefinitely",
+      "enabled": true,
+      "prefix": "monthly/",
+      "condition": {
+        "type": "Indefinite"
+      }
+    },
+    {
+      "id": "short-lock-for-delete-overwrite-test",
+      "enabled": true,
+      "prefix": "lock-test/",
+      "condition": {
+        "type": "Age",
+        "maxAgeSeconds": 3600
+      }
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+const appRoot = '/opt/temple-erp/current'
+const sharedEnvironment = {
+  ...process.env,
+  NODE_ENV: 'production',
+  DB_HOST: '127.0.0.1',
+  DB_PORT: '3306',
+  DB_POOL_SIZE: '4',
+  FIELD_ENCRYPTION_KEY_FILE: '/etc/temple-erp/field-encryption-key',
+}
+
+module.exports = {
+  apps: [
+    {
+      name: 'temple-erp-api',
+      cwd: `${appRoot}/server`,
+      script: 'dist/index.js',
+      instances: 1,
+      exec_mode: 'fork',
+      env_production: {
+        ...sharedEnvironment,
+        PORT: '4000',
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '650M',
+      min_uptime: '10s',
+      max_restarts: 10,
+      exp_backoff_restart_delay: 1000,
+      kill_signal: 'SIGTERM',
+      kill_timeout: 15000,
+      out_file: '/dev/stdout',
+      error_file: '/dev/stderr',
+      merge_logs: true,
+      time: true,
+    },
+    {
+      name: 'temple-erp-next',
+      cwd: `${appRoot}/client`,
+      script: 'node_modules/next/dist/bin/next',
+      args: 'start --hostname 127.0.0.1 --port 3000',
+      instances: 1,
+      exec_mode: 'fork',
+      env_production: {
+        ...sharedEnvironment,
+        PORT: '3000',
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '1300M',
+      min_uptime: '10s',
+      max_restarts: 10,
+      exp_backoff_restart_delay: 1000,
+      kill_signal: 'SIGTERM',
+      kill_timeout: 15000,
+      out_file: '/dev/stdout',
+      error_file: '/dev/stderr',
+      merge_logs: true,
+      time: true,
+    },
+  ],
+}

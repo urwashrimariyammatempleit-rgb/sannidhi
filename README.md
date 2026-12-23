@@ -33,3 +33,5 @@ Most other Settings masters and operational modules are intentionally deferred u
 Nitya Seva token counters are stored by Nitya Seva master ID in `server/data/nitya-seva-token-counters.json`. An Admin with Settings access can reset one counter with `POST /api/nitya-sevas/:id/reset-token`; this does not change issued receipt tokens. Tokens are reserved before the booking file is written, so a failed booking save may leave a gap, and cancelled bookings keep their issued tokens.
 
 See [docs/architecture.md](./docs/architecture.md) for the folder structure.
+
+For Ubuntu VPS setup and recovery, see [DEPLOY.md](./DEPLOY.md) and [RESTORE.md](./RESTORE.md).
