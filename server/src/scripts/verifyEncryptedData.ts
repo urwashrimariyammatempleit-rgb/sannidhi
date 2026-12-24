@@ -1,6 +1,6 @@
 import type { RowDataPacket } from 'mysql2'
 import { closeMysqlPool, getMysqlPool } from '../config/mysql.js'
-import { decryptSensitiveField } from '../utils/sensitiveData.js'
+import { decryptSensitiveField, loadSensitiveDataKey } from '../utils/sensitiveData.js'
 
 type EncryptedRow = RowDataPacket & {
   ciphertext: Buffer
@@ -21,10 +21,21 @@ const encryptedFieldQueries = [
 ] as const
 
 async function run(): Promise<void> {
-  if (!process.env.DB_NAME?.toLowerCase().includes('test')) {
-    throw new Error('Encrypted-data verification is restricted to a test database.')
+  const args = process.argv.slice(2)
+  if (args.some((argument) => argument !== '--allow-production')) {
+    throw new Error('Usage: verifyEncryptedData.js [--allow-production]')
+  }
+  const database = process.env.DB_NAME?.trim()
+  const isTestDatabase = database?.toLowerCase().includes('test') ?? false
+  const isApprovedProductionRun =
+    args.includes('--allow-production') &&
+    process.platform === 'linux' &&
+    database === 'temple_erp'
+  if (!isTestDatabase && !isApprovedProductionRun) {
+    throw new Error('Encrypted-data verification requires a test database; production requires Linux and --allow-production.')
   }
 
+  await loadSensitiveDataKey()
   const pool = getMysqlPool()
   let verified = 0
   for (const [label, sql] of encryptedFieldQueries) {

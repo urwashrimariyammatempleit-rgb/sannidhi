@@ -74,11 +74,23 @@ Create/recreate the least-privilege MySQL users separately as documented in [DEP
 ## 4. Verify before opening access
 
 1. Keep the ERP and public hostname unavailable to staff until verification is complete.
-2. Before production restore, verify this archive in a local `*_test` database on the secured Windows migration workstation using the exact field key and `npm run verify:encrypted-data`. That tool is intentionally restricted to test databases; do not bypass the guard or copy production data into another VPS database solely to evade it.
-3. Confirm restored database migration metadata and table counts. Compare receipt counts and `SUM(total_amount)` grouped by receipt type against the latest approved reconciliation report.
-4. Start the API locally. Its normal startup loads and validates the protected Linux key file; confirm it starts successfully and check `http://127.0.0.1:8080/health` returns healthy. Confirm a controlled MySQL outage returns 503.
-5. Start Next.js, Cloudflared, and Access-protected routing. Confirm only exact `/health` is publicly reachable without Access.
-6. Have authorized staff verify a small, approved set of records and totals through the protected UI before resuming transactions. Do not expose PAN/bank values in logs or reports.
+2. Keep the application stopped. Confirm the protected key file is owned by `temple-erp:temple-erp`, mode `600`, and readable by the service account.
+3. Confirm restored schema metadata and table counts. Compare every receipt type's count and `SUM(total_amount)` against the approved preflight/import report. Investigate any difference before opening access.
+4. Run the production-only, read-only PAN/bank decrypt verification on the VPS. It prints category counts only; it never prints decrypted values:
+
+   ```bash
+   sudo systemd-run --wait --pipe --collect --unit=temple-erp-data-verify \
+     --property=User=temple-erp --property=Group=temple-erp \
+     --property=WorkingDirectory=/opt/temple-erp/current/server \
+     --property=EnvironmentFile=/etc/temple-erp/erp.env \
+     --property=Environment=FIELD_ENCRYPTION_KEY_FILE=/etc/temple-erp/field-encryption-key \
+     /usr/bin/node /opt/temple-erp/current/server/dist/scripts/verifyEncryptedData.js --allow-production
+   ```
+
+   The production flag works only on Linux with `DB_NAME=temple_erp`. The verifier loads the protected key and attempts authenticated decryption for every encrypted PAN and bank field; any missing key or decryption error fails the command.
+5. Start the API. Its normal startup loads and validates the protected Linux key file; confirm it starts successfully and check `http://127.0.0.1:8080/health` returns healthy. Confirm a controlled MySQL outage returns 503.
+6. Start Next.js, Cloudflared, and Access-protected routing. Confirm only exact `/health` is publicly reachable without Access.
+7. Have authorized staff verify a small, approved set of records and totals through the protected UI before resuming transactions. Do not expose PAN/bank values in logs or reports.
 
 If any check fails, stop writes and preserve the failed restore for investigation. Do not reinitialize or overwrite the only valid archive.
 
@@ -91,6 +103,6 @@ sudo systemctl enable --now nginx mysql temple-erp cloudflared temple-erp-backup
 sudo systemctl status temple-erp nginx mysql cloudflared temple-erp-backup.timer
 ```
 
-Reconfigure the private VPN mount to the temple's external monthly drive. Confirm the systemd backup service can write and verify a monthly copy. Run a fresh encrypted backup and test restoring it into a separate disposable database before closing the recovery event.
+Run a fresh encrypted R2 backup and test restoring it into a separate disposable database before closing the recovery event. Each month, an authorized operator manually downloads the monthly R2 archive and checksum sidecar, verifies SHA-256, copies both to the temple's physical drive, and verifies the copied archive checksum again. Do not configure a VPN mount or network drive on the VPS.
 
 Retain the age identity and field-encryption key in separate controlled offline locations. Retain the source JSON snapshot and reconciliation report according to temple policy; routine SQL backups do not include source JSON or application uploads.

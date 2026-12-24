@@ -11,10 +11,10 @@ Group=temple-erp
 EnvironmentFile=/etc/temple-erp/backup.env
 Environment=TZ=Asia/Kolkata
 ExecStart=/opt/temple-erp/current/deploy/backup.sh
-RuntimeMaxSec=2h
+TimeoutStartSec=2h
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/temple-erp-backups /mnt/temple-monthly
+ReadWritePaths=/var/lib/temple-erp-backups

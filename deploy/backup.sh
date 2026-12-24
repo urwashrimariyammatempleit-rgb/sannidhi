@@ -14,12 +14,11 @@ fail() {
 : "${R2_SECRET_ACCESS_KEY:?Set the bucket-scoped R2 secret}"
 : "${AGE_RECIPIENT:?Set the age public recipient}"
 : "${HEALTHCHECKS_PING_URL:?Set the Healthchecks success ping URL}"
-: "${MONTHLY_DRIVE_MOUNT:?Set the temple external-drive mount path}"
 
 MYSQL_CNF_FILE="${MYSQL_CNF_FILE:-/etc/temple-erp/backup.cnf}"
 BACKUP_TMP_DIR="${BACKUP_TMP_DIR:-/var/lib/temple-erp-backups}"
 
-for command_name in mysqldump gzip age aws curl sha256sum mountpoint install stat; do
+for command_name in mysqldump gzip age aws curl sha256sum install stat; do
     command -v "$command_name" >/dev/null 2>&1 || fail "required command is missing: $command_name"
 done
 
@@ -98,24 +97,11 @@ if [[ -n "$backup_month" ]]; then
         --query ContentLength --output text)"
     [[ "$verify_monthly_bytes" == "$archive_bytes" ]] || fail "R2 monthly object size verification failed"
 
-    if ! mountpoint -q "$MONTHLY_DRIVE_MOUNT"; then
-        fail "monthly R2 copy succeeded, but the temple external drive is not mounted"
-    fi
-    [[ -d "$MONTHLY_DRIVE_MOUNT" ]] || fail "monthly-drive mount path is not a directory"
-    drive_month_dir="${MONTHLY_DRIVE_MOUNT%/}/${backup_month}"
-    install -d -m 0700 "$drive_month_dir"
-    install -m 0600 "$archive" "$drive_month_dir/$archive_name"
-    install -m 0600 "$checksum" "$drive_month_dir/$archive_name.sha256"
-    (
-        cd "$drive_month_dir"
-        sha256sum --check "$archive_name.sha256"
-    ) || fail "temple external-drive checksum verification failed"
-    sync
     printf '%s\n' "$backup_month" > "$work_dir/monthly-last-success"
     install -m 0600 "$work_dir/monthly-last-success" "$monthly_state_file"
 fi
 
-printf 'Backup upload and required local mirror completed for %s.\n' "$today_ist"
+printf 'Encrypted R2 backup and checksum verification completed for %s.\n' "$today_ist"
 if ! printf 'url = "%s"\n' "$HEALTHCHECKS_PING_URL" |
     curl --config - --fail --silent --max-time 10 >/dev/null 2>&1; then
     fail "backup completed, but Healthchecks success ping failed"
