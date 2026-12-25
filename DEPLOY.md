@@ -160,20 +160,11 @@ Keep schema creation/migrations and production imports on the local root socket,
 
 The application and backup client connect to MySQL over `127.0.0.1` TCP and use MySQL 8's `caching_sha2_password`. Keep MySQL bound to loopback as above; the app's `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true` and backup client's `get-server-public-key=1` allow password authentication without writing MySQL TLS secrets into the app. Do not enable this for a database listener reachable from an untrusted network.
 
-## 4. Configure Cloudflare Tunnel, Nginx authentication, and R2
+## 4. Configure Cloudflare Tunnel and R2
 
 1. Create a named Cloudflare Tunnel and install its credential JSON under `/etc/cloudflared/` owned by `cloudflared`, mode `0640`. Copy `deploy/cloudflared/config.yml.example` to `/etc/cloudflared/config.yml`; set the real tunnel UUID and credential path locally, then use mode `0640`.
-2. Create named Nginx Basic Authentication accounts using `apache2-utils`. The first account creates the protected credential file; add later staff without `-c`:
-   ```bash
-   sudo apt install apache2-utils
-   sudo htpasswd -cB /etc/nginx/temple-erp-users.htpasswd templeadmin
-   sudo htpasswd -B /etc/nginx/temple-erp-users.htpasswd staffname
-   sudo chown root:www-data /etc/nginx/temple-erp-users.htpasswd
-   sudo chmod 0640 /etc/nginx/temple-erp-users.htpasswd
-   ```
-   Run `htpasswd` interactively so passwords are not stored in shell history. Give each staff member a separate, strong password and remove accounts promptly when access is no longer needed.
-3. Copy `deploy/nginx/temple-erp.conf` to `/etc/nginx/sites-available/temple-erp`, replace `erp.example.org`, symlink it into `/etc/nginx/sites-enabled/`, and disable the package's default site after confirming it is the stock default. This config requires the Nginx Basic Authentication file above for every path, including `/health`; it strips the gate's Authorization header before proxying to the app. Validate with `sudo nginx -t` and reload Nginx. Ensure no other server block listens on a public interface; this server listens only on `127.0.0.1:8080`.
-4. Configure the tunnel hostname to this loopback Nginx listener. Verify external requests receive an authentication challenge before the ERP login page. Do not create a DNS record pointing directly at the VPS. Cloudflare Tunnel hides the origin IP but is not itself an authentication policy; do not treat the tunnel alone as an access gate.
+2. Copy `deploy/nginx/temple-erp.conf` to `/etc/nginx/sites-available/temple-erp`, replace `erp.example.org`, symlink it into `/etc/nginx/sites-enabled/`, and disable the package's default site after confirming it is the stock default. Validate with `sudo nginx -t` and reload Nginx. Ensure no other server block listens on a public interface; this server listens only on `127.0.0.1:8080`.
+3. Configure the tunnel hostname to this loopback Nginx listener. Do not create a DNS record pointing directly at the VPS. Cloudflare Tunnel hides the origin IP but does not authenticate visitors. Without Cloudflare Access, the ERP login page is public; only valid ERP credentials grant access. Use a unique strong password for every staff account, keep the application's login rate limiter enabled, and understand this does not provide MFA.
 5. Create one private R2 bucket. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-hour test lock. Do not apply a lock to the whole bucket or `daily/`.
 6. Use a dedicated R2 token scoped to object read/write on this one bucket; do not grant bucket configuration, lock, lifecycle, account administration, or unrelated-bucket access to the VPS.
 7. Test Bucket Locks only with disposable objects under `lock-test/`. Confirm deletion and overwrite are refused by the short test rule before enabling monthly backups. Bucket locks protect objects from deletion/overwrite; test the dashboard settings and clean up only unprotected test objects.
@@ -463,13 +454,13 @@ sudo systemctl status temple-erp cloudflared
 
 ## 8. Go-live checklist
 
-- [ ] Nginx Basic Authentication is enabled for every app path, with separate staff accounts and protected credential-file permissions.
+- [ ] Every staff member has a separate ERP account and a unique, strong password. The public login page is not protected by Cloudflare Access or another identity gateway.
 - [ ] Hostinger firewall and UFW allow inbound SSH only; Nginx, API, Next.js, and MySQL are loopback-only.
 - [ ] `erp.env`, backup credentials, tunnel credentials, field-encryption key, and age identity have restrictive permissions and are not in Git.
 - [ ] App and backup MySQL accounts have only the listed database-scoped grants.
 - [ ] The copied-data preflight/import counts and money totals match the final production totals; duplicate or inconsistent source data was resolved.
 - [ ] Login, donations, sales, miscellaneous receipts, coupons, cancellations, and report totals were checked by staff.
-- [ ] `curl -fsS http://127.0.0.1:4000/health` returns healthy; stopping MySQL makes it return HTTP 503. Nginx and the public hostname challenge unauthenticated requests on every path.
+- [ ] `curl -fsS http://127.0.0.1:4000/health` returns healthy; stopping MySQL makes it return HTTP 503. The public hostname serves the ERP login over HTTPS.
 - [ ] Confirm `sudo ss -ltnp` shows only loopback for 3000, 4000, 8080, and 3306.
 - [ ] Backup test decrypts and restores into a disposable database, checksum passes, Healthchecks receives success only after completion, and field-key decryption works.
 - [ ] Monthly R2 Bucket Lock and the manual temple-drive copy are independently verified with matching SHA-256 checksums.
@@ -483,7 +474,7 @@ sudo systemctl status temple-erp cloudflared
 2. Clone the reviewed tag/commit into a new `/opt/temple-erp/releases/<release-id>` directory. Never build over the active release.
 3. Run `npm ci`, the backend build, and the frontend production build in that release. Set `NEXT_PUBLIC_API_BASE_URL=/api` at frontend build time.
 4. Review any database migration and its compatibility/rollback plan before applying it. Take an additional backup immediately before schema changes. Do not assume reverting application code reverses a database migration.
-5. After validating the new release, atomically switch `/opt/temple-erp/current` to it, then restart `temple-erp` and check health, the Nginx authentication gate, staff login, and core totals.
+5. After validating the new release, atomically switch `/opt/temple-erp/current` to it, then restart `temple-erp` and check health, staff login, and core totals.
 6. If the application fails, switch `current` back to the previous release and restart the service. If a database migration makes the old version incompatible, stop writes and restore the pre-update database backup only under the approved recovery plan; never improvise destructive SQL.
 7. Keep the previous release until the update and its next backup are verified. Do not delete the original JSON data or alter it as part of application updates.
 
