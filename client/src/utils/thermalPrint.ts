@@ -93,28 +93,28 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         break-inside: avoid-page;
       }
       .thermal-receipt-col-number { width: 14%; }
-      .thermal-receipt-col-name { width: 44%; }
-      .thermal-receipt-col-quantity { width: 10%; }
-      .thermal-receipt-col-amount { width: 32%; }
+      .thermal-receipt-col-name { width: 46%; }
+      .thermal-receipt-col-quantity { width: 14%; }
+      .thermal-receipt-col-amount { width: 26%; }
       .thermal-receipt-table th {
-        padding: 2mm 0.4mm;
+        padding: 2mm 0.6mm;
         border-bottom: 1px dotted #000;
-        font-size: 12pt;
+        font-size: 11pt;
         font-weight: 800;
         text-align: left;
         vertical-align: bottom;
         overflow-wrap: anywhere;
       }
       .thermal-receipt-table th:first-child {
-        padding-right: 0.6mm;
-        font-family: Arial, sans-serif;
-        font-size: 8.5pt;
+        padding-right: 1mm;
+        text-align: center;
         white-space: nowrap;
         overflow-wrap: normal;
       }
       .thermal-receipt-table th:nth-child(2),
       .thermal-receipt-table td:nth-child(2) { padding-left: 1.4mm; }
-      .thermal-receipt-table td:first-child { padding-right: 1.4mm; }
+      .thermal-receipt-table th:nth-child(3) { white-space: nowrap; }
+      .thermal-receipt-table td:first-child { text-align: center; }
       .thermal-receipt-table th:nth-child(3),
       .thermal-receipt-table td:nth-child(3) { text-align: center; }
       .thermal-receipt-table th:nth-child(4),

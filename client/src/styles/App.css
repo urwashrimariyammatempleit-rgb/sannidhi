@@ -2271,22 +2271,22 @@
 }
 
 .thermal-receipt-col-name {
-  width: 44%;
+  width: 46%;
 }
 
 .thermal-receipt-col-quantity {
-  width: 10%;
+  width: 14%;
 }
 
 .thermal-receipt-col-amount {
-  width: 32%;
+  width: 26%;
 }
 
 .thermal-receipt-table th {
-  padding: 2mm 0.4mm;
+  padding: 2mm 0.6mm;
   border-bottom: 1px dotted #000;
   font-family: 'Noto Sans Kannada', 'Nirmala UI', Arial, sans-serif;
-  font-size: 12pt;
+  font-size: 11pt;
   font-weight: 800;
   text-align: left;
   vertical-align: bottom;
@@ -2294,9 +2294,8 @@
 }
 
 .thermal-receipt-table th:first-child {
-  padding-right: 0.6mm;
-  font-family: Arial, sans-serif;
-  font-size: 8.5pt;
+  padding-right: 1mm;
+  text-align: center;
   white-space: nowrap;
   overflow-wrap: normal;
 }
@@ -2306,8 +2305,12 @@
   padding-left: 1.4mm;
 }
 
+.thermal-receipt-table th:nth-child(3) {
+  white-space: nowrap;
+}
+
 .thermal-receipt-table td:first-child {
-  padding-right: 1.4mm;
+  text-align: center;
 }
 
 .thermal-receipt-table th:nth-child(3),
