@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
-  ArrowLeft,
   Check,
   Clock3,
   Plus,
@@ -13,7 +12,6 @@ import {
   UserRoundPlus,
   X,
 } from 'lucide-react'
-import Link from 'next/link'
 import NityaSevaReceipt from '@/components/NityaSevaReceipt'
 import SevaSearchSelect from '@/components/SevaSearchSelect'
 import UpiBankSelect from '@/components/UpiBankSelect'
@@ -138,8 +136,6 @@ export default function NityaSevaBooking({
   const [savingSevedar, setSavingSevedar] = useState(false)
   const [newSevedarError, setNewSevedarError] = useState('')
   const [bookingLines, setBookingLines] = useState<BookingLine[]>([newBookingLine()])
-  const [remarks, setRemarks] = useState('')
-  const [sendPrasad, setSendPrasad] = useState('no')
   const [paymentMode, setPaymentMode] = useState<NityaSevaPaymentMode>('CASH')
   const [bankId, setBankId] = useState('')
   const [amountReceived, setAmountReceived] = useState('')
@@ -274,8 +270,6 @@ export default function NityaSevaBooking({
     setSearchLoading(false)
     setSevaInNameOf('')
     setBookingLines([newBookingLine()])
-    setRemarks('')
-    setSendPrasad('no')
     setPaymentMode('CASH')
     setBankId('')
     setAmountReceived('')
@@ -424,8 +418,8 @@ export default function NityaSevaBooking({
     const commonBookingInput = {
       sevedarId: selectedSevedar.id,
       sevaInNameOf: sevaInNameOf.trim(),
-      remarks: remarks.trim(),
-      sendPrasad: sendPrasad === 'yes',
+      remarks: '',
+      sendPrasad: false,
       paymentMode,
       ...(paymentMode === 'UPI' ? { bankId } : {}),
       amountReceivedRupees: receivedAmount,
@@ -511,12 +505,7 @@ export default function NityaSevaBooking({
   }
 
   return (
-    <main className={`page nitya-seva-booking-page ${moduleType === 'nitya' ? 'nitya-seva-only' : ''}`}>
-      <Link className="back-link" href="/dashboard">
-        <ArrowLeft size={16} />
-        Back to dashboard
-      </Link>
-
+    <main className={`page nitya-seva-booking-page nitya-booking-flow ${moduleType === 'nitya' ? 'nitya-seva-only' : ''}`}>
       <header className="nitya-booking-heading">
         <div>
           <span className="settings-eyebrow">SEVA BOOKING</span>
@@ -723,14 +712,13 @@ export default function NityaSevaBooking({
                 <h2>Seva Details</h2>
                 <p>Choose deity and seva from the saved master records.</p>
               </div>
+              <label className="nitya-field nitya-step-sevedar">
+                <span>Selected Sevedar</span>
+                <select value={selectedSevedar?.id ?? ''} disabled>
+                  {selectedSevedar && <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>}
+                </select>
+              </label>
             </div>
-
-            <label className="nitya-field nitya-step-sevedar">
-              <span>Select Sevedar</span>
-              <select value={selectedSevedar?.id ?? ''} disabled>
-                {selectedSevedar && <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>}
-              </select>
-            </label>
 
             {loadingMasters ? (
               <p className="nitya-empty-state" role="status">Loading deity and seva masters…</p>
@@ -842,20 +830,6 @@ export default function NityaSevaBooking({
                 </button>
               </div>
             )}
-
-            <div className="nitya-additional-details">
-              <label className="nitya-field">
-                <span>Remarks</span>
-                <textarea value={remarks} onChange={(event) => setRemarks(event.currentTarget.value)} maxLength={1000} rows={3} />
-              </label>
-              <label className="nitya-field nitya-prasad-field">
-                <span>Send Prasad</span>
-                <select value={sendPrasad} onChange={(event) => setSendPrasad(event.currentTarget.value)}>
-                  <option value="no">No</option>
-                  <option value="yes">Yes</option>
-                </select>
-              </label>
-            </div>
 
             <div className="nitya-booking-total">
               <span>Combined Total</span>

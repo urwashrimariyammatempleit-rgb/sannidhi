@@ -59,7 +59,6 @@ export default function HallBooking() {
   const [city, setCity] = useState('')
   const [pincode, setPincode] = useState('')
   const [address, setAddress] = useState('')
-  const [comments, setComments] = useState('')
   const [paymentMode, setPaymentMode] = useState<HallBookingPaymentMode>('CASH')
   const [bankId, setBankId] = useState('')
   const [transactionReference, setTransactionReference] = useState('')
@@ -156,7 +155,6 @@ export default function HallBooking() {
     setCity('')
     setPincode('')
     setAddress('')
-    setComments('')
     setPaymentMode('CASH')
     setBankId('')
     setTransactionReference('')
@@ -216,7 +214,7 @@ export default function HallBooking() {
       city,
       pincode,
       address,
-      comments,
+      comments: '',
       hallIds: selectedHallIds,
       paymentMode,
       bankId: bankId || undefined,
@@ -361,7 +359,6 @@ export default function HallBooking() {
                 <label><span>City *</span><input value={city} onChange={(event) => setCity(event.target.value)} required /></label>
                 <label><span>Pincode</span><input value={pincode} onChange={(event) => setPincode(event.target.value)} /></label>
                 <label className="hall-form-wide"><span>Address *</span><textarea value={address} onChange={(event) => setAddress(event.target.value)} required /></label>
-                <label className="hall-form-wide"><span>Comments</span><textarea value={comments} onChange={(event) => setComments(event.target.value)} /></label>
               </div>
             </section>
 

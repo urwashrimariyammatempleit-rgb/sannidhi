@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
-  ArrowLeft,
   Check,
   Plus,
   Printer,
@@ -12,7 +11,6 @@ import {
   X,
 } from 'lucide-react'
 import { flushSync } from 'react-dom'
-import Link from 'next/link'
 import DonationReceipt from '@/components/DonationReceipt'
 import UpiBankSelect from '@/components/UpiBankSelect'
 import { createDonationBooking } from '@/services/donationBookings'
@@ -103,7 +101,6 @@ export default function DonationBooking() {
   const [donationLines, setDonationLines] = useState<DonationLine[]>([newDonationLine()])
   const [paymentMode, setPaymentMode] = useState<NewDonationPaymentMode>('CASH')
   const [bankId, setBankId] = useState('')
-  const [remarks, setRemarks] = useState('')
   const [bookingError, setBookingError] = useState('')
   const [savingBooking, setSavingBooking] = useState(false)
   const [bookingCompleted, setBookingCompleted] = useState(false)
@@ -213,7 +210,6 @@ export default function DonationBooking() {
     setDonationLines([newDonationLine()])
     setPaymentMode('CASH')
     setBankId('')
-    setRemarks('')
     setBookingError('')
     setSuccessMessage('')
     setBookingCompleted(false)
@@ -331,7 +327,7 @@ export default function DonationBooking() {
     const bookingInput = {
       sevedarId: selectedSevedar.id,
       donationIn: 'AMOUNT' as const,
-      remarks: remarks.trim(),
+      remarks: '',
       paymentMode,
       ...(paymentMode === 'UPI' ? { bankId } : {}),
       items: donationLines.map((line) => ({
@@ -365,12 +361,7 @@ export default function DonationBooking() {
 
   return (
     <>
-    <main className="page nitya-seva-booking-page donation-booking-page">
-      <Link className="back-link" href="/dashboard">
-        <ArrowLeft size={16} />
-        Back to dashboard
-      </Link>
-
+    <main className="page nitya-seva-booking-page nitya-booking-flow donation-booking-page">
       <header className="nitya-booking-heading">
         <div>
           <span className="settings-eyebrow">TEMPLE OPERATIONS</span>
@@ -574,23 +565,23 @@ export default function DonationBooking() {
                     <h2>Donation Details</h2>
                     <p>Enter each donation amount and choose how the payment was received.</p>
                   </div>
+                  <div className="donation-details-selection">
+                    <label className="nitya-field nitya-step-sevedar">
+                      <span>Selected Donor</span>
+                      <select value={selectedSevedar?.id ?? ''} disabled>
+                        {selectedSevedar && (
+                          <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>
+                        )}
+                      </select>
+                    </label>
+                    <label className="nitya-field donation-in-field">
+                      <span>Donation In <b>*</b></span>
+                      <select defaultValue="AMOUNT">
+                        <option value="AMOUNT">Amount</option>
+                      </select>
+                    </label>
+                  </div>
                 </div>
-
-                <label className="nitya-field nitya-step-sevedar">
-                  <span>Donor</span>
-                  <select value={selectedSevedar?.id ?? ''} disabled>
-                    {selectedSevedar && (
-                      <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>
-                    )}
-                  </select>
-                </label>
-
-                <label className="nitya-field donation-in-field">
-                  <span>Donation In <b>*</b></span>
-                  <select defaultValue="AMOUNT">
-                    <option value="AMOUNT">Amount</option>
-                  </select>
-                </label>
 
                 {loadingDonationTypes ? (
                   <p className="nitya-empty-state" role="status">Loading Donation Type Master…</p>
@@ -694,21 +685,10 @@ export default function DonationBooking() {
                     })}
                   </div>
                 )}
-
                 <div className="nitya-booking-total donation-combined-total">
                   <span>Total Donation Amount</span>
                   <strong>{rupeesFromPaise(totalAmountPaise)}</strong>
                 </div>
-                <label className="nitya-field donation-remarks-field">
-                  <span>Remarks / Comments</span>
-                  <textarea
-                    maxLength={2000}
-                    rows={3}
-                    value={remarks}
-                    onChange={(event) => setRemarks(event.currentTarget.value)}
-                    placeholder="Add any donation notes"
-                  />
-                </label>
 
                 <div className="nitya-booking-footer">
                   <button
@@ -759,11 +739,6 @@ export default function DonationBooking() {
                     <strong>{paymentModes.find((mode) => mode.value === paymentMode)?.label}</strong>
                   </div>
                 </div>
-                {remarks.trim() && (
-                  <p className="donation-review-remarks">
-                    <strong>Remarks:</strong> {remarks.trim()}
-                  </p>
-                )}
                 <fieldset className="donation-payment-type">
                   <legend>Payment Type <b>*</b></legend>
                   <div className="donation-payment-options">

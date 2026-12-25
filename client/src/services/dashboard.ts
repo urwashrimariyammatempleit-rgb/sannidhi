@@ -5,12 +5,24 @@ export type DashboardIncomeRow = {
   name: string
   receiptFrom: string
   receiptTo: string
+  receiptCount: number
   cash: number
   cheque: number
   online: number
   pos: number
   upi: number
+  other: number
   amount: number
+}
+
+export type DashboardIncomeDetail = {
+  module: DashboardIncomeRow['module']
+  moduleName: string
+  receiptNumber: string
+  createdAt: string
+  paymentMode: string
+  amount: number
+  enteredBy: string
 }
 
 export type DashboardIncomeResult = {
@@ -18,7 +30,8 @@ export type DashboardIncomeResult = {
   staffUserId: string | null
   users: Array<{ id: string; name: string }>
   rows: DashboardIncomeRow[]
-  grandTotal: Omit<DashboardIncomeRow, 'module' | 'name' | 'receiptFrom' | 'receiptTo'>
+  grandTotal: Omit<DashboardIncomeRow, 'module' | 'name' | 'receiptFrom' | 'receiptTo' | 'receiptCount'>
+  details: DashboardIncomeDetail[]
 }
 
 export async function getDashboardIncome(filters: {

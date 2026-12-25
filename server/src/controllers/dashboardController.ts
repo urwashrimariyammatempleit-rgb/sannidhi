@@ -17,11 +17,12 @@ type Totals = {
   online: number
   pos: number
   upi: number
+  other: number
   amount: number
 }
 
 function emptyTotals(): Totals {
-  return { cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, amount: 0 }
+  return { cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, other: 0, amount: 0 }
 }
 
 function isDateKey(value: unknown): value is string {
@@ -44,14 +45,28 @@ function templeDateKey(value: string): string {
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
-function modeKey(mode: string): keyof Omit<Totals, 'amount'> | '' {
+function modeKey(mode: string): keyof Omit<Totals, 'amount'> {
   const value = mode.trim().toUpperCase()
   if (value === 'CASH') return 'cash'
   if (value === 'CHEQUE') return 'cheque'
   if (value === 'ONLINE') return 'online'
   if (value === 'POS') return 'pos'
   if (value === 'UPI') return 'upi'
-  return ''
+  return 'other'
+}
+
+function paymentModeLabel(mode: string): string {
+  const value = mode.trim().toUpperCase()
+  const labels: Record<string, string> = {
+    CASH: 'Cash',
+    CHEQUE: 'Cheque',
+    ONLINE: 'Online',
+    POS: 'POS',
+    UPI: 'UPI',
+    ADVANCE_BOOKING: 'Advance Booking',
+    PARTIAL_PAYMENT: 'Partial Payment',
+  }
+  return labels[value] ?? (value ? value.replace(/_/g, ' ') : 'Not recorded')
 }
 
 const receiptNumberCollator = new Intl.Collator(undefined, { numeric: true })
@@ -186,7 +201,7 @@ export async function getDashboardIncome(request: Request, response: Response) {
     }
     if (selectedMode !== 'all') {
       const key = modeKey(record.mode)
-      if (!key || key.toUpperCase() !== selectedMode) return false
+      if (key.toUpperCase() !== selectedMode) return false
     }
     return true
   })
@@ -213,6 +228,7 @@ export async function getDashboardIncome(request: Request, response: Response) {
     return {
       module,
       name: moduleLabels[module],
+      receiptCount: moduleRecords.length,
       receiptFrom: receipts[0] ?? '—',
       receiptTo: receipts.at(-1) ?? '—',
       ...totals,
@@ -225,9 +241,29 @@ export async function getDashboardIncome(request: Request, response: Response) {
     total.online += row.online
     total.pos += row.pos
     total.upi += row.upi
+    total.other += row.other
     total.amount += row.amount
     return total
   }, emptyTotals())
+
+  const userNames = new Map(users.map((user) => [user.id, user.name]))
+  const details = [...filtered]
+    .sort((left, right) =>
+      left.createdAt.localeCompare(right.createdAt) ||
+      receiptSort(left.receiptNumber, right.receiptNumber),
+    )
+    .map((record) => ({
+      module: record.module,
+      moduleName: moduleLabels[record.module],
+      receiptNumber: record.receiptNumber,
+      createdAt: record.createdAt,
+      paymentMode: paymentModeLabel(record.mode),
+      amount: record.amount,
+      enteredBy: record.createdByUserId
+        ? userNames.get(record.createdByUserId) ??
+          (record.createdByUserId === sessionUser.id ? sessionUser.name : 'Unknown user')
+        : 'Not recorded',
+    }))
 
   response.json({
     isAdmin,
@@ -237,5 +273,6 @@ export async function getDashboardIncome(request: Request, response: Response) {
       : [],
     rows,
     grandTotal,
+    details,
   })
 }

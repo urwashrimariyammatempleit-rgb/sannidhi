@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowLeft, Check, Clock3, Plus, Printer, Search, Trash2, UserRoundPlus, X } from 'lucide-react'
+import { Check, Clock3, Plus, Printer, Search, Trash2, UserRoundPlus, X } from 'lucide-react'
 import Link from 'next/link'
 import MiscellaneousReceiptPaper from '@/components/MiscellaneousReceiptPaper'
 import UpiBankSelect from '@/components/UpiBankSelect'
@@ -66,7 +66,6 @@ export default function MiscellaneousReceiptBooking() {
   const [savingSevedar, setSavingSevedar] = useState(false)
   const [newSevedarError, setNewSevedarError] = useState('')
   const [lines, setLines] = useState<ReceiptLine[]>([newLine()])
-  const [remarks, setRemarks] = useState('')
   const [paymentMode, setPaymentMode] = useState<MiscellaneousReceiptPaymentMode>('CASH')
   const [bankId, setBankId] = useState('')
   const [banks, setBanks] = useState<Bank[]>([])
@@ -196,7 +195,6 @@ export default function MiscellaneousReceiptBooking() {
     clearSevedarSelection()
     setSearchError('')
     setLines([newLine()])
-    setRemarks('')
     setPaymentMode('CASH')
     setBankId('')
     setTransactionReference('')
@@ -295,7 +293,7 @@ export default function MiscellaneousReceiptBooking() {
 
     const receiptInput = {
       sevedarId: selectedSevedar.id,
-      remarks: remarks.trim(),
+      remarks: '',
       paymentMode,
       ...(paymentMode !== 'CASH' ? { bankId } : {}),
       ...(paymentMode === 'ONLINE' && transactionReference.trim()
@@ -349,12 +347,7 @@ export default function MiscellaneousReceiptBooking() {
 
   return (
     <>
-    <main className="page nitya-seva-booking-page">
-      <Link className="back-link" href="/dashboard">
-        <ArrowLeft size={16} />
-        Back to dashboard
-      </Link>
-
+    <main className="page nitya-seva-booking-page nitya-booking-flow">
       <header className="nitya-booking-heading">
         <div>
           <span className="settings-eyebrow">RECEIPTS</span>
@@ -538,14 +531,13 @@ export default function MiscellaneousReceiptBooking() {
                 <h2>Receipt Details</h2>
                 <p>Choose the receipt item (Income Head) from the saved master records.</p>
               </div>
+              <label className="nitya-field nitya-step-sevedar">
+                <span>Selected Sevedar</span>
+                <select value={selectedSevedar?.id ?? ''} disabled>
+                  {selectedSevedar && <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>}
+                </select>
+              </label>
             </div>
-
-            <label className="nitya-field nitya-step-sevedar">
-              <span>Select Sevedar</span>
-              <select value={selectedSevedar?.id ?? ''} disabled>
-                {selectedSevedar && <option value={selectedSevedar.id}>{fullName(selectedSevedar)}</option>}
-              </select>
-            </label>
 
             {loadingItems ? (
               <p className="nitya-empty-state" role="status">Loading receipt items…</p>
@@ -607,13 +599,6 @@ export default function MiscellaneousReceiptBooking() {
                 </button>
               </div>
             )}
-
-            <div className="nitya-additional-details">
-              <label className="nitya-field">
-                <span>Remarks</span>
-                <textarea value={remarks} onChange={(event) => setRemarks(event.currentTarget.value)} maxLength={1000} rows={3} />
-              </label>
-            </div>
 
             <div className="nitya-booking-total">
               <span>Combined Total</span>

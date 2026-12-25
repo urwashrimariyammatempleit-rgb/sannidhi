@@ -78,13 +78,13 @@ export default function AppHeader() {
         <Link
           className="brand"
           href={user ? '/dashboard' : '/login'}
-          aria-label="Sri Mariyamma Temple staff portal"
+          aria-label="Urwa Shri Mariyamma Temple staff portal"
         >
           <span className="brand-mark" aria-hidden="true">
             <Image src="/mariyamma-header.png" alt="" width={54} height={54} />
           </span>
           <span className="brand-copy">
-            <span className="brand-name">Sri Mariyamma Temple</span>
+            <span className="brand-name">Urwa Shri Mariyamma Temple</span>
             <span className="brand-kannada">ಶ್ರೀ ಮಾರಿಯಮ್ಮ ದೇವಸ್ಥಾನ</span>
           </span>
         </Link>

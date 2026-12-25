@@ -41,9 +41,9 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
       }
       * { box-sizing: border-box; }
       .coupon-receipt-print {
-        width: 72mm;
+        width: 76mm;
         min-height: 0;
-        margin: 0 4mm;
+        margin: 0 2mm;
         padding: 1mm 0 2mm;
         color: #000;
         background: #fff;
@@ -93,9 +93,9 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         break-inside: avoid-page;
       }
       .thermal-receipt-col-number { width: 14%; }
-      .thermal-receipt-col-name { width: 40%; }
-      .thermal-receipt-col-quantity { width: 14%; }
-      .thermal-receipt-col-amount { width: 32%; }
+      .thermal-receipt-col-name { width: 50%; }
+      .thermal-receipt-col-quantity { width: 10%; }
+      .thermal-receipt-col-amount { width: 26%; }
       .thermal-receipt-table th {
         padding: 2mm 0.4mm;
         border-bottom: 1px dotted #000;
@@ -105,6 +105,16 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         vertical-align: bottom;
         overflow-wrap: anywhere;
       }
+      .thermal-receipt-table th:first-child {
+        padding-right: 0.4mm;
+        font-family: Arial, sans-serif;
+        font-size: 8.5pt;
+        white-space: nowrap;
+        overflow-wrap: normal;
+      }
+      .thermal-receipt-table th:nth-child(2),
+      .thermal-receipt-table td:nth-child(2) { padding-left: 1.2mm; }
+      .thermal-receipt-table td:first-child { padding-right: 1.4mm; }
       .thermal-receipt-table th:nth-child(3),
       .thermal-receipt-table td:nth-child(3) { text-align: center; }
       .thermal-receipt-table th:nth-child(4),
@@ -123,7 +133,13 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
       .thermal-receipt-cell-number,
       .thermal-receipt-cell-name { text-align: left; }
       .thermal-receipt-cell-number { font-size: 12pt; font-weight: 800; }
-      .thermal-receipt-cell-name { font-size: 19pt; font-weight: 900; line-height: 1.25; }
+      .thermal-receipt-table .thermal-receipt-cell-name {
+        font-size: 13pt;
+        font-weight: 900;
+        line-height: 1.2;
+        white-space: nowrap;
+        overflow-wrap: normal;
+      }
       .thermal-receipt-coupon-numbers td {
         padding: 0.5mm 0 1mm;
         border-bottom: 1px dotted #000;

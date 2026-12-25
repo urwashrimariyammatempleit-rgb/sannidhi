@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, type FormEvent } from 'react'
+import Image from 'next/image'
 import { Eye, EyeOff, LogIn } from 'lucide-react'
 import { useAuth } from '@/components/AuthProvider'
 import { getAuthStatus, loginRequest, setupAdministrator } from '@/services/auth'
@@ -49,6 +50,16 @@ export default function LoginForm() {
   return (
     <main className="page login-page">
       <form className="coupon-form login-card" onSubmit={handleSubmit}>
+        <Image
+          className="login-brand-logo"
+          src="/sannidhi_logo.png"
+          alt="Sannidhi — Temple ERP Management System for Urwa Shri Mariyamma Temple"
+          width={1536}
+          height={1024}
+          sizes="(max-width: 480px) 190px, 220px"
+          loading="eager"
+          unoptimized
+        />
         <div className="coupon-form-title">
           <span className="coupon-form-icon">
             <LogIn size={18} />

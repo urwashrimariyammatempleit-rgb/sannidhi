@@ -11,7 +11,17 @@ import Link from 'next/link'
 import { useAuth } from '@/components/AuthProvider'
 import { otherModules, sevaModules } from '@/lib/modules'
 import { getDashboardIncome, type DashboardIncomeResult } from '@/services/dashboard'
+import { downloadReportWorkbook, reportExcelDate } from '@/utils/sevaReportExcel'
 import { formatRupees } from '@/utils/currency'
+
+const paymentModes = [
+  { key: 'cash', label: 'Cash' },
+  { key: 'cheque', label: 'Cheque' },
+  { key: 'online', label: 'Online' },
+  { key: 'pos', label: 'POS' },
+  { key: 'upi', label: 'UPI' },
+  { key: 'other', label: 'Other / legacy' },
+] as const
 
 function templeDateKey(value: string): string {
   const date = new Date(value)
@@ -42,6 +52,7 @@ export default function DashboardView() {
   })
   const [report, setReport] = useState<DashboardIncomeResult | null>(null)
   const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -85,30 +96,133 @@ export default function DashboardView() {
     })
   }
 
-  function exportExcel() {
+  async function exportExcel() {
     if (!report) return
-    const escape = (value: string | number) =>
-      `"${String(value).replace(/"/g, '""')}"`
-    const heading = ['Module Name', 'Receipt No From', 'Receipt No To', 'Cash (Rs.)', 'Cheque (Rs.)', 'Online (Rs.)', 'POS (Rs.)', 'UPI (Rs.)', 'Amount (Rs.)']
-    const lines = [
-      heading.map(escape).join(','),
-      ...report.rows.map((row) => [
-        row.name, row.receiptFrom, row.receiptTo, row.cash.toFixed(2),
-        row.cheque.toFixed(2), row.online.toFixed(2), row.pos.toFixed(2),
-        row.upi.toFixed(2), row.amount.toFixed(2),
-      ].map(escape).join(',')),
-      ['GRAND TOTAL', '', '', report.grandTotal.cash.toFixed(2),
-        report.grandTotal.cheque.toFixed(2), report.grandTotal.online.toFixed(2),
-        report.grandTotal.pos.toFixed(2), report.grandTotal.upi.toFixed(2),
-        report.grandTotal.amount.toFixed(2)].map(escape).join(','),
-    ]
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `income-report-${appliedFilters.fromDate}-to-${appliedFilters.toDate}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
+    setExporting(true)
+    setError('')
+    try {
+      const selectedUserName = report.users.find((user) => user.id === appliedFilters.userId)?.name
+      const filterSummary = [
+        { label: 'From Date', value: reportExcelDate(appliedFilters.fromDate) },
+        { label: 'To Date', value: reportExcelDate(appliedFilters.toDate) },
+        {
+          label: 'Payment Mode',
+          value: paymentModes.find((item) => item.key === appliedFilters.mode)?.label ?? 'All Modes',
+        },
+        {
+          label: 'User',
+          value: report.isAdmin
+            ? selectedUserName ?? 'All Users'
+            : 'Current staff only',
+        },
+      ]
+
+      const summaryColumns = [
+        'Module',
+        'Receipt Count',
+        'Receipt From',
+        'Receipt To',
+        'Cash (Rs.)',
+        'Cheque (Rs.)',
+        'Online (Rs.)',
+        'POS (Rs.)',
+        'UPI (Rs.)',
+        'Other (Rs.)',
+        'Total (Rs.)',
+      ]
+      const summaryTotals = {
+        1: report.details.length,
+        4: report.grandTotal.cash,
+        5: report.grandTotal.cheque,
+        6: report.grandTotal.online,
+        7: report.grandTotal.pos,
+        8: report.grandTotal.upi,
+        9: report.grandTotal.other,
+      }
+
+      const paymentSummaryRows = paymentModes.map(({ key, label }) => {
+        const paymentDetails = report.details.filter((detail) =>
+          label === 'Other / legacy'
+            ? !['Cash', 'Cheque', 'Online', 'POS', 'UPI'].includes(detail.paymentMode)
+            : detail.paymentMode === label,
+        )
+        return [
+          label,
+          paymentDetails.length,
+          report.grandTotal[key],
+        ]
+      })
+
+      const receiptDetails = [...report.details]
+        .sort((left, right) =>
+          left.createdAt.localeCompare(right.createdAt) ||
+          left.receiptNumber.localeCompare(right.receiptNumber, undefined, { numeric: true }),
+        )
+        .map((detail) => [
+          reportExcelDate(detail.createdAt),
+          new Intl.DateTimeFormat('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+            timeZone: 'Asia/Kolkata',
+          }).format(new Date(detail.createdAt)),
+          detail.moduleName,
+          detail.receiptNumber || '',
+          detail.paymentMode,
+          detail.amount,
+          detail.enteredBy === 'Not recorded' ? '' : detail.enteredBy,
+        ])
+
+      await downloadReportWorkbook({
+        sheetName: 'Income Summary',
+        headings: summaryColumns,
+        widths: [23, 14, 24, 24, 16, 16, 16, 14, 14, 16, 17],
+        rows: report.rows.map((row) => [
+          row.name,
+          row.receiptCount,
+          row.receiptFrom === '—' ? '' : row.receiptFrom,
+          row.receiptTo === '—' ? '' : row.receiptTo,
+          row.cash,
+          row.cheque,
+          row.online,
+          row.pos,
+          row.upi,
+          row.other,
+          row.amount,
+        ]),
+        currencyColumns: [4, 5, 6, 7, 8, 9, 10],
+        totalColumn: 10,
+        total: report.grandTotal.amount,
+        totals: summaryTotals,
+        summaryRows: filterSummary,
+      }, `income-report-${appliedFilters.fromDate}-to-${appliedFilters.toDate}.xlsx`, [
+        {
+          sheetName: 'Payment Summary',
+          headings: ['Payment Mode', 'Receipt Count', 'Amount (Rs.)'],
+          widths: [28, 18, 22],
+          rows: paymentSummaryRows,
+          currencyColumns: [2],
+          totalColumn: 2,
+          total: report.grandTotal.amount,
+          totals: { 1: report.details.length },
+          summaryRows: filterSummary,
+        },
+        {
+          sheetName: 'Receipt Details',
+          headings: ['Receipt Date', 'Receipt Time (IST)', 'Module', 'Receipt Number', 'Payment Mode', 'Amount (Rs.)', 'Entered By'],
+          widths: [16, 18, 22, 24, 21, 18, 24],
+          rows: receiptDetails,
+          currencyColumns: [5],
+          totalColumn: 5,
+          total: report.grandTotal.amount,
+          summaryRows: filterSummary,
+        },
+      ])
+    } catch (exportError) {
+      setError(exportError instanceof Error ? `Unable to export report: ${exportError.message}` : 'Unable to export report.')
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -171,7 +285,7 @@ export default function DashboardView() {
           <form className="dashboard-income-filters" onSubmit={applyFilters}>
             <label><span>From Date</span><input type="date" value={fromDate} required onChange={(event) => setFromDate(event.target.value)} /></label>
             <label><span>To Date</span><input type="date" value={toDate} min={fromDate} required onChange={(event) => setToDate(event.target.value)} /></label>
-            <label><span>Payment Mode</span><select value={mode} onChange={(event) => setMode(event.target.value)}><option value="all">All Modes</option><option value="cash">Cash</option><option value="cheque">Cheque</option><option value="online">Online</option><option value="pos">POS</option><option value="upi">UPI</option></select></label>
+            <label><span>Payment Mode</span><select value={mode} onChange={(event) => setMode(event.target.value)}><option value="all">All Modes</option>{paymentModes.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
             {report?.isAdmin && (
               <label><span>User</span><select value={userId} onChange={(event) => setUserId(event.target.value)}><option value="all">All Users</option>{report.users.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}</select></label>
             )}
@@ -180,18 +294,18 @@ export default function DashboardView() {
           {error ? <p className="dashboard-income-error" role="alert">{error}</p> : null}
           <div className="dashboard-income-table-wrap">
             <table className="dashboard-income-table">
-              <thead><tr><th>Module Name</th><th>Receipt No From</th><th>Receipt No To</th><th>Cash (Rs.)</th><th>Cheque (Rs.)</th><th>Online (Rs.)</th><th>POS (Rs.)</th><th>UPI (Rs.)</th><th>Amount (Rs.)</th></tr></thead>
+              <thead><tr><th>Module Name</th><th>Receipts</th><th>Receipt No From</th><th>Receipt No To</th><th>Cash (Rs.)</th><th>Cheque (Rs.)</th><th>Online (Rs.)</th><th>POS (Rs.)</th><th>UPI (Rs.)</th><th>Other (Rs.)</th><th>Amount (Rs.)</th></tr></thead>
               <tbody>
-                {loading ? <tr><td colSpan={9} className="dashboard-income-empty">Loading...</td></tr> : report?.rows.map((row) => (
-                  <tr key={row.module}><td>{row.name}</td><td>{row.receiptFrom}</td><td>{row.receiptTo}</td><td>{formatRupees(row.cash)}</td><td>{formatRupees(row.cheque)}</td><td>{formatRupees(row.online)}</td><td>{formatRupees(row.pos)}</td><td>{formatRupees(row.upi)}</td><td>{formatRupees(row.amount)}</td></tr>
+                {loading ? <tr><td colSpan={11} className="dashboard-income-empty">Loading...</td></tr> : report?.rows.map((row) => (
+                  <tr key={row.module}><td>{row.name}</td><td>{row.receiptCount}</td><td>{row.receiptFrom}</td><td>{row.receiptTo}</td><td>{formatRupees(row.cash)}</td><td>{formatRupees(row.cheque)}</td><td>{formatRupees(row.online)}</td><td>{formatRupees(row.pos)}</td><td>{formatRupees(row.upi)}</td><td>{formatRupees(row.other)}</td><td>{formatRupees(row.amount)}</td></tr>
                 ))}
               </tbody>
-              <tfoot><tr><td colSpan={3}>GRAND TOTAL</td><td>{formatRupees(report?.grandTotal.cash ?? 0)}</td><td>{formatRupees(report?.grandTotal.cheque ?? 0)}</td><td>{formatRupees(report?.grandTotal.online ?? 0)}</td><td>{formatRupees(report?.grandTotal.pos ?? 0)}</td><td>{formatRupees(report?.grandTotal.upi ?? 0)}</td><td>{formatRupees(report?.grandTotal.amount ?? 0)}</td></tr></tfoot>
+              <tfoot><tr><td colSpan={4}>GRAND TOTAL</td><td>{formatRupees(report?.grandTotal.cash ?? 0)}</td><td>{formatRupees(report?.grandTotal.cheque ?? 0)}</td><td>{formatRupees(report?.grandTotal.online ?? 0)}</td><td>{formatRupees(report?.grandTotal.pos ?? 0)}</td><td>{formatRupees(report?.grandTotal.upi ?? 0)}</td><td>{formatRupees(report?.grandTotal.other ?? 0)}</td><td>{formatRupees(report?.grandTotal.amount ?? 0)}</td></tr></tfoot>
             </table>
           </div>
           <div className="dashboard-income-actions">
             <button type="button" onClick={() => window.print()}><Printer size={14} /> Print</button>
-            <button type="button" onClick={exportExcel} disabled={loading || !report}><Download size={14} /> Excel</button>
+            <button type="button" onClick={() => void exportExcel()} disabled={loading || exporting || !report}><Download size={14} /> {exporting ? 'Exporting…' : 'Excel'}</button>
           </div>
         </section>
       </div>

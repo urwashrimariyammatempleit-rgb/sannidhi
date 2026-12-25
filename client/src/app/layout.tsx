@@ -4,9 +4,18 @@ import AuthProvider, { AuthGate } from "@/components/AuthProvider";
 import "@/styles/index.css";
 
 export const metadata: Metadata = {
-  title: "Sri Mariyamma Temple ERP",
+  applicationName: "Sannidhi",
+  title: {
+    default: "Sannidhi | Urwa Shri Mariyamma Temple",
+    template: "%s | Sannidhi",
+  },
   description:
     "Sri Mariyamma Temple management workspace for seva bookings and temple operations.",
+  icons: {
+    icon: "/sannidhi_logo.png",
+    shortcut: "/sannidhi_logo.png",
+    apple: "/sannidhi_logo.png",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
