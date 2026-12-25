@@ -93,9 +93,9 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         break-inside: avoid-page;
       }
       .thermal-receipt-col-number { width: 14%; }
-      .thermal-receipt-col-name { width: 50%; }
+      .thermal-receipt-col-name { width: 44%; }
       .thermal-receipt-col-quantity { width: 10%; }
-      .thermal-receipt-col-amount { width: 26%; }
+      .thermal-receipt-col-amount { width: 32%; }
       .thermal-receipt-table th {
         padding: 2mm 0.4mm;
         border-bottom: 1px dotted #000;
@@ -106,14 +106,14 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         overflow-wrap: anywhere;
       }
       .thermal-receipt-table th:first-child {
-        padding-right: 0.4mm;
+        padding-right: 0.6mm;
         font-family: Arial, sans-serif;
         font-size: 8.5pt;
         white-space: nowrap;
         overflow-wrap: normal;
       }
       .thermal-receipt-table th:nth-child(2),
-      .thermal-receipt-table td:nth-child(2) { padding-left: 1.2mm; }
+      .thermal-receipt-table td:nth-child(2) { padding-left: 1.4mm; }
       .thermal-receipt-table td:first-child { padding-right: 1.4mm; }
       .thermal-receipt-table th:nth-child(3),
       .thermal-receipt-table td:nth-child(3) { text-align: center; }
@@ -134,11 +134,12 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
       .thermal-receipt-cell-name { text-align: left; }
       .thermal-receipt-cell-number { font-size: 12pt; font-weight: 800; }
       .thermal-receipt-table .thermal-receipt-cell-name {
-        font-size: 13pt;
-        font-weight: 900;
-        line-height: 1.2;
-        white-space: nowrap;
-        overflow-wrap: normal;
+        font-size: 11pt;
+        font-weight: 700;
+        line-height: 1.25;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: normal;
       }
       .thermal-receipt-coupon-numbers td {
         padding: 0.5mm 0 1mm;

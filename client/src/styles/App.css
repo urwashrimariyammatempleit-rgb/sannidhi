@@ -2271,7 +2271,7 @@
 }
 
 .thermal-receipt-col-name {
-  width: 50%;
+  width: 44%;
 }
 
 .thermal-receipt-col-quantity {
@@ -2279,7 +2279,7 @@
 }
 
 .thermal-receipt-col-amount {
-  width: 26%;
+  width: 32%;
 }
 
 .thermal-receipt-table th {
@@ -2294,7 +2294,7 @@
 }
 
 .thermal-receipt-table th:first-child {
-  padding-right: 0.4mm;
+  padding-right: 0.6mm;
   font-family: Arial, sans-serif;
   font-size: 8.5pt;
   white-space: nowrap;
@@ -2303,7 +2303,7 @@
 
 .thermal-receipt-table th:nth-child(2),
 .thermal-receipt-table td:nth-child(2) {
-  padding-left: 1.2mm;
+  padding-left: 1.4mm;
 }
 
 .thermal-receipt-table td:first-child {
@@ -2347,11 +2347,12 @@
 
 .thermal-receipt-table .thermal-receipt-cell-name {
   font-family: 'Noto Sans Kannada', 'Nirmala UI', Arial, sans-serif;
-  font-size: 13pt;
-  font-weight: 900;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow-wrap: normal;
+  font-size: 11pt;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .thermal-receipt-coupon-numbers td {
