@@ -145,7 +145,8 @@ async function readCoupons(executor: PoolConnection | ReturnType<typeof getMysql
        c.rate, c.is_active, c.created_at, c.updated_at
      FROM coupons c
      LEFT JOIN coupon_groups g ON g.id = c.group_id
-     LEFT JOIN deities d ON d.id = c.deity_id`,
+     LEFT JOIN deities d ON d.id = c.deity_id
+     ORDER BY CAST(SUBSTRING(c.serial_prefix, 2) AS UNSIGNED), c.serial_prefix`,
   )
   return rows.map(toCoupon)
 }
