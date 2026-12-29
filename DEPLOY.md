@@ -160,11 +160,12 @@ Keep schema creation/migrations and production imports on the local root socket,
 
 The application and backup client connect to MySQL over `127.0.0.1` TCP and use MySQL 8's `caching_sha2_password`. Keep MySQL bound to loopback as above; the app's `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true` and backup client's `get-server-public-key=1` allow password authentication without writing MySQL TLS secrets into the app. Do not enable this for a database listener reachable from an untrusted network.
 
-## 4. Configure Cloudflare Tunnel and R2
+## 4. Configure Cloudflare Tunnel, Access, and R2
 
 1. Create a named Cloudflare Tunnel and install its credential JSON under `/etc/cloudflared/` owned by `cloudflared`, mode `0640`. Copy `deploy/cloudflared/config.yml.example` to `/etc/cloudflared/config.yml`; set the real tunnel UUID and credential path locally, then use mode `0640`.
 2. Copy `deploy/nginx/temple-erp.conf` to `/etc/nginx/sites-available/temple-erp`, replace `erp.example.org`, symlink it into `/etc/nginx/sites-enabled/`, and disable the package's default site after confirming it is the stock default. Validate with `sudo nginx -t` and reload Nginx. Ensure no other server block listens on a public interface; this server listens only on `127.0.0.1:8080`.
-3. Configure the tunnel hostname to this loopback Nginx listener. Do not create a DNS record pointing directly at the VPS. Cloudflare Tunnel hides the origin IP but does not authenticate visitors. Without Cloudflare Access, the ERP login page is public; only valid ERP credentials grant access. Use a unique strong password for every staff account, keep the application's login rate limiter enabled, and understand this does not provide MFA.
+3. Configure a Cloudflare Access self-hosted application for the exact ERP hostname. Require an `Allow` policy containing the exact email addresses of authorized staff; do not allow everyone or create a bypass policy. Select only the intended identity provider(s). Test that an authorized staff identity reaches the ERP login and an unauthorized identity is denied. Cloudflare Tunnel hides the origin IP but does not authenticate visitors by itself.
+4. Configure the tunnel hostname to this loopback Nginx listener. Do not create a DNS record pointing directly at the VPS.
 5. Create one private R2 bucket. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-hour test lock. Do not apply a lock to the whole bucket or `daily/`.
 6. Use a dedicated R2 token scoped to object read/write on this one bucket; do not grant bucket configuration, lock, lifecycle, account administration, or unrelated-bucket access to the VPS.
 7. Test Bucket Locks only with disposable objects under `lock-test/`. Confirm deletion and overwrite are refused by the short test rule before enabling monthly backups. Bucket locks protect objects from deletion/overwrite; test the dashboard settings and clean up only unprotected test objects.
@@ -454,13 +455,13 @@ sudo systemctl status temple-erp cloudflared
 
 ## 8. Go-live checklist
 
-- [ ] Every staff member has a separate ERP account and a unique, strong password. The public login page is not protected by Cloudflare Access or another identity gateway.
+- [ ] Cloudflare Access protects the exact ERP hostname, allows only approved staff emails, and has no public bypass; every staff member also has a separate ERP account and a unique, strong password.
 - [ ] Hostinger firewall and UFW allow inbound SSH only; Nginx, API, Next.js, and MySQL are loopback-only.
 - [ ] `erp.env`, backup credentials, tunnel credentials, field-encryption key, and age identity have restrictive permissions and are not in Git.
 - [ ] App and backup MySQL accounts have only the listed database-scoped grants.
 - [ ] The copied-data preflight/import counts and money totals match the final production totals; duplicate or inconsistent source data was resolved.
 - [ ] Login, donations, sales, miscellaneous receipts, coupons, cancellations, and report totals were checked by staff.
-- [ ] `curl -fsS http://127.0.0.1:4000/health` returns healthy; stopping MySQL makes it return HTTP 503. The public hostname serves the ERP login over HTTPS.
+- [ ] `curl -fsS http://127.0.0.1:4000/health` returns healthy; stopping MySQL makes it return HTTP 503. The public hostname serves the ERP login over HTTPS only after Cloudflare Access authentication.
 - [ ] Confirm `sudo ss -ltnp` shows only loopback for 3000, 4000, 8080, and 3306.
 - [ ] Backup test decrypts and restores into a disposable database, checksum passes, Healthchecks receives success only after completion, and field-key decryption works.
 - [ ] Monthly R2 Bucket Lock and the manual temple-drive copy are independently verified with matching SHA-256 checksums.
