@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowLeft, Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import Link from 'next/link'
-import SalesReceipt from '@/components/SalesReceipt'
+import SalesThermalReceipt from '@/components/SalesThermalReceipt'
 import UpiBankSelect from '@/components/UpiBankSelect'
 import { createSalesTransaction, getSalesItems } from '@/services/sales'
 import type { SalesPaymentMethod, SalesTransaction } from '@/types/sales'
 import { formatRupees } from '@/utils/currency'
+import { printThermalReceipt } from '@/utils/thermalPrint'
 
 function linePaise(priceRupees: number, gstPercent: number, quantity: number) {
   const taxable = Math.round(priceRupees * 100) * quantity
@@ -151,22 +152,15 @@ export default function SalesBilling() {
     }
   }
 
-  // Print the saved receipt on the shared temple stationery.
   function printCurrentReceipt() {
-    document.body.classList.add('temple-receipt-printing')
-    try {
-      window.print()
-    } catch (printError) {
-      setPaymentError(
-        `The bill was saved, but the receipt could not be printed: ${
-          printError instanceof Error ? printError.message : 'Unknown print error.'
-        }`,
-      )
-    } finally {
-      document.body.classList.remove('temple-receipt-printing')
-      setReceipt(null)
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const receiptElement = document.querySelector<HTMLElement>(
+      '.sales-thermal-receipt-print-container .coupon-receipt-print',
+    )
+    if (!printThermalReceipt(receiptElement)) {
+      setPaymentError('The bill was saved, but the thermal print preview could not be opened.')
     }
+    setReceipt(null)
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   }
 
   return (
@@ -371,8 +365,8 @@ export default function SalesBilling() {
 
     </main>
     {receipt && (
-      <div className="nitya-seva-print-container" aria-hidden="true">
-        <SalesReceipt transaction={receipt} />
+      <div className="sales-thermal-receipt-print-container" aria-hidden="true">
+        <SalesThermalReceipt transaction={receipt} />
       </div>
     )}
     </>

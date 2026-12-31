@@ -141,6 +141,22 @@ export function printThermalReceipt(receiptElement: HTMLElement | null): boolean
         overflow-wrap: anywhere;
         word-break: normal;
       }
+      .sales-coupon-receipt-print .thermal-receipt-table .sales-coupon-item-row td {
+        padding-bottom: 1mm;
+        border-bottom: 1px dotted #000;
+      }
+      .sales-coupon-receipt-print .sales-coupon-item-row td:first-child {
+        text-align: center;
+      }
+      .sales-coupon-receipt-print .sales-coupon-tax-first {
+        margin-top: 1mm;
+        padding-top: 1mm;
+        border-top: 1px dotted #000;
+      }
+      .sales-coupon-receipt-print .sales-coupon-tax-last {
+        padding-bottom: 1mm;
+        border-bottom: 1px dotted #000;
+      }
       .thermal-receipt-coupon-numbers td {
         padding: 0.5mm 0 1mm;
         border-bottom: 1px dotted #000;

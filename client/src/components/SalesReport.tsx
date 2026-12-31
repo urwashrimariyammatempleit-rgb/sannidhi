@@ -4,11 +4,13 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { Download, Eye, Printer, RotateCcw, Search, XCircle } from 'lucide-react'
 import SalesReceipt from '@/components/SalesReceipt'
+import SalesThermalReceipt from '@/components/SalesThermalReceipt'
 import { getSalesTransactions } from '@/services/sales'
 import type { SalesTransaction } from '@/types/sales'
 import { formatRupees } from '@/utils/currency'
 import { downloadReportWorkbook, reportExcelDate } from '@/utils/sevaReportExcel'
 import { cancelReceipt } from '@/services/receiptCancellation'
+import { printThermalReceipt } from '@/utils/thermalPrint'
 
 function templeDateKey(value: string): string {
   const date = new Date(value)
@@ -154,13 +156,11 @@ export default function SalesReport() {
 
   function printTransaction(transaction: SalesTransaction) {
     flushSync(() => setPrintReceipt(transaction))
-    document.body.classList.add('temple-receipt-printing')
-    try {
-      window.print()
-    } finally {
-      document.body.classList.remove('temple-receipt-printing')
-      flushSync(() => setPrintReceipt(null))
-    }
+    const receiptElement = document.querySelector<HTMLElement>(
+      '.sales-thermal-receipt-print-container .coupon-receipt-print',
+    )
+    if (!printThermalReceipt(receiptElement)) setError('Unable to open the thermal receipt print preview.')
+    flushSync(() => setPrintReceipt(null))
   }
 
   async function exportExcel() {
@@ -507,8 +507,8 @@ export default function SalesReport() {
       )}
     </main>
     {printReceipt && (
-      <div className="nitya-seva-print-container" aria-hidden="true">
-        <SalesReceipt transaction={printReceipt} />
+      <div className="sales-thermal-receipt-print-container" aria-hidden="true">
+        <SalesThermalReceipt transaction={printReceipt} />
       </div>
     )}
     </>

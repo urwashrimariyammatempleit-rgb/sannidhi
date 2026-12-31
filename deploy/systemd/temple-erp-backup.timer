@@ -1,8 +1,8 @@
 [Unit]
-Description=Daily Temple ERP backup at 02:15 India Standard Time
+Description=Hourly Temple ERP backup in India Standard Time
 
 [Timer]
-OnCalendar=*-*-* 02:15:00 Asia/Kolkata
+OnCalendar=*-*-* *:00:00 Asia/Kolkata
 Persistent=true
 RandomizedDelaySec=2m
 Unit=temple-erp-backup.service

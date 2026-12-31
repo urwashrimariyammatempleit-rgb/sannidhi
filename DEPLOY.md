@@ -7,15 +7,18 @@ This guide prepares one Ubuntu LTS VPS; it does not deploy anything by itself. U
 You need:
 
 - A Hostinger KVM VPS, a domain on Cloudflare, and a Cloudflare Tunnel.
-- A private R2 bucket and a Healthchecks check. The temple-drive copy is a monthly manual download and copy; no VPN mount is used.
+- A private R2 bucket, a Healthchecks check, and an MFA-protected password-manager vault for the ERP field-encryption key. A physical backup copy is optional.
 - Node.js 22 LTS, MySQL 8, Nginx, PM2, Cloudflared, `age`, AWS CLI v2, `gzip`, and `curl`.
 - A secured Windows migration workstation with Node.js 22, MySQL 8 client tools, `age`, `gzip`, AWS CLI v2, and OpenSSH `scp`. The repository's JSON importer intentionally refuses a non-local database and any database name without `test`; it must not be pointed at production.
 
 Create these secrets on a secured workstation, not in chat or source control:
 
-1. Use the exact field-encryption key that protects the existing encrypted data. Never generate a replacement for existing data. If this is a genuinely new database with no encrypted records, generate a random 32-byte field key and a separate session secret; keep them on BitLocker-encrypted storage and restrict their Windows ACLs.
-2. Create an `age` identity on the secured workstation using `age-keygen`. Back up the private identity offline. Put only its public recipient in the backup configuration. Do not retain the private identity on the VPS; it is needed only for a restore.
-3. Keep the generated field-encryption key in at least two controlled, separate safe locations. Do not lose or replace it for an existing database; doing so makes encrypted values unreadable.
+1. Use the exact field-encryption key that protects the existing encrypted data. Never generate a replacement for existing data. If this is a genuinely new database with no encrypted records, generate a random 32-byte field key and a separate session secret; keep the key in the approved password-manager vault and restrict workstation file permissions.
+2. Keep the exact field-encryption key in the MFA-protected password-manager vault, separate from the VPS and Cloudflare. Keep vault recovery codes separate from the vault login. Do not lose or replace the field key for an existing database; doing so makes encrypted values unreadable.
+
+The recurring R2 backup is compressed but is not client-side encrypted. Cloudflare R2 encrypts stored objects at rest using Cloudflare-managed keys. Anyone with sufficient access to the Cloudflare account or the R2 token can download and read backup data. Keep the bucket private, enable MFA on Cloudflare, and tightly restrict the token.
+
+The `age` tool and identity used in the one-time data migration below are separate; recurring R2 backups do not use them.
 
 For a new database only, generate the field key and session secret on a secured Windows workstation (replace the example drive and directory):
 
@@ -86,7 +89,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Secure key transfer failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Could not install or verify the protected VPS key file; remove any remaining staged file from /run.' }
 ```
 
-The VPS key file must contain the exact base64-encoded 32-byte key. Its required ownership and mode are `temple-erp:temple-erp` and `600`. Do not put the key in `erp.env`, a command argument, the SQL dump, R2, a ticket, or chat. Remove the temporary BitLocker export after import and VPS key verification are complete; retain the DPAPI source and approved offline key copies.
+The VPS key file must contain the exact base64-encoded 32-byte key. Its required ownership and mode are `temple-erp:temple-erp` and `600`. Do not put the key in `erp.env`, a command argument, the SQL dump, R2, a ticket, or chat. Remove the temporary BitLocker export after import and VPS key verification are complete; retain the DPAPI source and approved vault recovery copy.
 
 Copy `.env.example` to `/etc/temple-erp/erp.env`; replace every placeholder locally and set permissions:
 
@@ -166,12 +169,12 @@ The application and backup client connect to MySQL over `127.0.0.1` TCP and use 
 2. Copy `deploy/nginx/temple-erp.conf` to `/etc/nginx/sites-available/temple-erp`, replace `erp.example.org`, symlink it into `/etc/nginx/sites-enabled/`, and disable the package's default site after confirming it is the stock default. Validate with `sudo nginx -t` and reload Nginx. Ensure no other server block listens on a public interface; this server listens only on `127.0.0.1:8080`.
 3. Configure a Cloudflare Access self-hosted application for the exact ERP hostname. Require an `Allow` policy containing the exact email addresses of authorized staff; do not allow everyone or create a bypass policy. Select only the intended identity provider(s). Test that an authorized staff identity reaches the ERP login and an unauthorized identity is denied. Cloudflare Tunnel hides the origin IP but does not authenticate visitors by itself.
 4. Configure the tunnel hostname to this loopback Nginx listener. Do not create a DNS record pointing directly at the VPS.
-5. Create one private R2 bucket. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-hour test lock. Do not apply a lock to the whole bucket or `daily/`.
+5. Create one private R2 bucket. R2 encrypts stored objects at rest with Cloudflare-managed keys; the recurring backup is not client-side encrypted. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. The hourly snapshots are stored under `daily/`, so this keeps up to about 720 hourly restore points. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-day test lock. Do not apply a lock to the whole bucket or `daily/`.
 6. Use a dedicated R2 token scoped to object read/write on this one bucket; do not grant bucket configuration, lock, lifecycle, account administration, or unrelated-bucket access to the VPS.
 7. Test Bucket Locks only with disposable objects under `lock-test/`. Confirm deletion and overwrite are refused by the short test rule before enabling monthly backups. Bucket locks protect objects from deletion/overwrite; test the dashboard settings and clean up only unprotected test objects.
-8. Configure Healthchecks to expect the daily timer schedule. Its ping URL belongs only in `/etc/temple-erp/backup.env`; the script pings only after the R2 uploads and size checks succeed. The monthly temple-drive copy is a separate manual process.
+8. Configure Healthchecks to expect an hourly timer schedule. Its ping URL belongs only in `/etc/temple-erp/backup.env`; the script pings only after the R2 uploads and size checks succeed. A physical monthly copy is optional and separate.
 
-Cloudflare Bucket Locks are retention policy, not encryption. The archive is encrypted client-side with `age` before it leaves the VPS.
+Cloudflare Bucket Locks are retention policy, not encryption. The backup archive is sent over HTTPS and protected at rest by Cloudflare-managed R2 encryption, but it is not encrypted client-side.
 
 ## 5. Install the application and systemd services
 
@@ -358,9 +361,9 @@ sudo mysql temple_erp -e "SELECT receipt_type, COUNT(*) AS receipt_count, SUM(to
 
 There are no application-managed upload directories in this release. If uploads are introduced later, add their persistent path to backups and restore tests before enabling the feature. Retain the protected pre-import JSON snapshot separately until the temple has approved reconciliation and retention; never place it unencrypted in R2.
 
-## 7. Configure daily backups and the monthly manual temple-drive copy
+## 7. Configure hourly cloud backups and optional physical copy
 
-The VPS writes encrypted daily archives and one monthly archive to the private R2 bucket. There is no VPN, network share, or drive mount on the VPS. Once each month, an authorized operator downloads the archive and checksum sidecar from R2 to a BitLocker-encrypted workstation, verifies SHA-256, copies both files to the temple's physical drive, and verifies the copy again.
+The VPS writes one compressed archive each hour (with up to a two-minute scheduling delay) under `daily/`, plus one monthly archive under `monthly/`. Daily-prefix objects expire after 30 days, giving about 720 hourly restore points; monthly objects have no expiry. Hourly snapshots use more storage than daily snapshots. There is no VPN, network share, or drive mount on the VPS. R2 encrypts objects at rest with Cloudflare-managed keys, but a person or token with R2 read access can download and read the database backup. The exact ERP field-encryption key remains important for reading encrypted PAN and bank fields after a restore; keep it in the MFA-protected password-manager vault described in section 1.
 
 Install the backup configuration files with root ownership and mode `0640`. Create a writable temporary backup directory:
 
@@ -370,9 +373,9 @@ sudo chown root:temple-erp /etc/temple-erp/backup.env /etc/temple-erp/backup.cnf
 sudo chmod 0640 /etc/temple-erp/backup.env /etc/temple-erp/backup.cnf
 ```
 
-The script streams `mysqldump` through gzip and `age`, uploads encrypted daily archives and SHA-256 sidecars to `daily/`, and verifies object size. On the first successful backup of each IST month it also stores a unique archive and sidecar under `monthly/YYYY-MM/`. If the first-of-month run fails or the VPS is offline, the next daily run retries the monthly R2 archive. Do not rerun an intentionally forced monthly job with the same object name: indefinite Bucket Locks reject overwrites. Monthly objects have no expiry; daily objects expire after 30 days. Keep an independent offline copy of the `age` identity and field key.
+The script streams `mysqldump` through gzip, uploads each hourly archive and SHA-256 sidecar to `daily/`, and verifies object size. On the first successful backup of each IST month it also stores a unique archive and sidecar under `monthly/YYYY-MM/`. If the first monthly run fails or the VPS is offline, the next hourly run retries the monthly R2 archive. Do not rerun an intentionally forced monthly job with the same object name: indefinite Bucket Locks reject overwrites. Monthly objects have no expiry; hourly objects in `daily/` expire after 30 days. Bucket Locks protect monthly objects from deletion/overwrite, but are not encryption.
 
-On the temple's designated Windows workstation, use a temporary R2 token scoped to read/list for this bucket. Enter credentials only into the current PowerShell process; do not save them with `aws configure`. Replace the account, bucket, month, archive name, and physical-drive letter. The access key ID is not a secret; enter the secret key at the secure prompt. The example uses a temporary restricted download directory on BitLocker storage:
+The following physical-drive procedure is optional. Skip it for cloud-only operation; do not wait for a physical drive before setting up and testing the R2 backups. If a drive is acquired later, use a temporary R2 token scoped to read/list for this bucket, verify the checksum before and after copying, and revoke the token afterward.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -399,8 +402,8 @@ try {
     $env:AWS_EC2_METADATA_DISABLED = 'true'
     aws s3 ls "s3://$bucket/monthly/$month/" --endpoint-url $endpoint
     if ($LASTEXITCODE -ne 0) { throw 'Could not list the monthly R2 prefix.' }
-    $archiveName = 'temple-erp-REPLACE_WITH_EXACT_LISTED_NAME.sql.gz.age'
-    if ($archiveName -notmatch '^temple-erp-[0-9T.-]+-IST\.sql\.gz\.age$') { throw 'Set the exact archive name shown by the R2 listing.' }
+    $archiveName = 'temple-erp-REPLACE_WITH_EXACT_LISTED_NAME.sql.gz'
+    if ($archiveName -notmatch '^temple-erp-[0-9T.-]+-IST\.sql\.gz$') { throw 'Set the exact archive name shown by the R2 listing.' }
     $objectKey = "monthly/$month/$archiveName"
     $archive = Join-Path $downloadDir $archiveName
     $sidecar = "$archive.sha256"
@@ -429,7 +432,7 @@ finally {
 }
 ```
 
-Keep the encrypted archive and sidecar together on the temple drive. Revoke the temporary R2 token after the copy and record the month, object name, checksum result, and operator—never the credentials or key material.
+Keep the compressed archive and sidecar together on the temple drive. Revoke the temporary R2 token after the copy and record the month, object name, checksum result, and operator—never the credentials or key material.
 
 Run one supervised manual test before enabling the timer:
 
@@ -439,7 +442,7 @@ sudo systemctl status temple-erp-backup.service
 sudo journalctl -u temple-erp-backup.service --since today
 ```
 
-Use the documented `BACKUP_MONTH=YYYY-MM` only when intentionally testing the monthly path in a disposable bucket and drive location; it forces a monthly copy even if the month already has a successful copy. Confirm encrypted R2 archive sizes/checksums, test a decrypt-and-restore into a disposable database, confirm the monthly external copy, and confirm the Healthchecks success ping occurred last. Then enable the timer and verify it:
+Use the documented `BACKUP_MONTH=YYYY-MM` only when intentionally testing the monthly path in a disposable bucket; it forces a monthly copy even if the month already has a successful copy. Confirm R2 archive sizes/checksums, test a decompress-and-restore into a disposable database, confirm the monthly R2 archive, and confirm the Healthchecks success ping occurred last. Never test a restore over the live database. Then enable the timer and verify it:
 
 ```bash
 sudo systemctl enable --now temple-erp-backup.timer
@@ -457,17 +460,17 @@ sudo systemctl status temple-erp cloudflared
 
 - [ ] Cloudflare Access protects the exact ERP hostname, allows only approved staff emails, and has no public bypass; every staff member also has a separate ERP account and a unique, strong password.
 - [ ] Hostinger firewall and UFW allow inbound SSH only; Nginx, API, Next.js, and MySQL are loopback-only.
-- [ ] `erp.env`, backup credentials, tunnel credentials, field-encryption key, and age identity have restrictive permissions and are not in Git.
+- [ ] `erp.env`, backup credentials, tunnel credentials, and field-encryption key have restrictive permissions and are not in Git.
 - [ ] App and backup MySQL accounts have only the listed database-scoped grants.
 - [ ] The copied-data preflight/import counts and money totals match the final production totals; duplicate or inconsistent source data was resolved.
 - [ ] Login, donations, sales, miscellaneous receipts, coupons, cancellations, and report totals were checked by staff.
 - [ ] `curl -fsS http://127.0.0.1:4000/health` returns healthy; stopping MySQL makes it return HTTP 503. The public hostname serves the ERP login over HTTPS only after Cloudflare Access authentication.
 - [ ] Confirm `sudo ss -ltnp` shows only loopback for 3000, 4000, 8080, and 3306.
-- [ ] Backup test decrypts and restores into a disposable database, checksum passes, Healthchecks receives success only after completion, and field-key decryption works.
-- [ ] Monthly R2 Bucket Lock and the manual temple-drive copy are independently verified with matching SHA-256 checksums.
+- [ ] Backup test decompresses and restores into a disposable database, checksum passes, Healthchecks receives success only after completion, and field-key decryption works.
+- [ ] Monthly R2 Bucket Lock is verified; if a physical copy is used, its checksum also matches.
 - [ ] Reboot test confirms MySQL, Nginx, ERP, Cloudflared, and the backup timer start automatically.
 - [ ] Graceful-shutdown test on Linux: run `sudo systemctl stop temple-erp`, inspect `sudo journalctl -u temple-erp --since '-5 minutes'`, confirm API/Next ports close without a systemd timeout or forced kill, then run `sudo systemctl start temple-erp` and confirm health is restored.
-- [ ] Staff know the recovery contacts and where the offline field key and age identity are held.
+- [ ] The exact field key can be recovered from the MFA-protected vault, and vault recovery codes are stored separately.
 
 ## 9. Update and rollback
 

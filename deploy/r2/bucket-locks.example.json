@@ -14,7 +14,7 @@
       "prefix": "lock-test/",
       "condition": {
         "type": "Age",
-        "maxAgeSeconds": 3600
+        "maxAgeSeconds": 86400
       }
     }
   ]

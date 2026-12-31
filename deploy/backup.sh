@@ -12,13 +12,12 @@ fail() {
 : "${R2_BUCKET:?Set R2_BUCKET in /etc/temple-erp/backup.env}"
 : "${R2_ACCESS_KEY_ID:?Set the bucket-scoped R2 access key}"
 : "${R2_SECRET_ACCESS_KEY:?Set the bucket-scoped R2 secret}"
-: "${AGE_RECIPIENT:?Set the age public recipient}"
 : "${HEALTHCHECKS_PING_URL:?Set the Healthchecks success ping URL}"
 
 MYSQL_CNF_FILE="${MYSQL_CNF_FILE:-/etc/temple-erp/backup.cnf}"
 BACKUP_TMP_DIR="${BACKUP_TMP_DIR:-/var/lib/temple-erp-backups}"
 
-for command_name in mysqldump gzip age aws curl sha256sum install stat; do
+for command_name in mysqldump gzip aws curl sha256sum install stat; do
     command -v "$command_name" >/dev/null 2>&1 || fail "required command is missing: $command_name"
 done
 
@@ -26,7 +25,6 @@ done
 [[ "$DB_NAME" =~ ^[A-Za-z0-9_]+$ ]] || fail "DB_NAME contains unsupported characters"
 [[ "$R2_ACCOUNT_ID" =~ ^[A-Za-z0-9]+$ ]] || fail "R2_ACCOUNT_ID contains unsupported characters"
 [[ "$R2_BUCKET" =~ ^[a-z0-9.-]+$ ]] || fail "R2_BUCKET contains unsupported characters"
-[[ "$AGE_RECIPIENT" =~ ^age1[[:alnum:]]+$ ]] || fail "AGE_RECIPIENT is not a valid age recipient"
 [[ "$HEALTHCHECKS_PING_URL" == https://* ]] || fail "Healthchecks URL must use HTTPS"
 
 export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
@@ -37,7 +35,7 @@ export AWS_EC2_METADATA_DISABLED=true
 endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 today_ist="$(TZ=Asia/Kolkata date +%F)"
 time_ist="$(TZ=Asia/Kolkata date +%Y%m%dT%H%M%S%N)"
-archive_name="temple-erp-${time_ist}-$$-IST.sql.gz.age"
+archive_name="temple-erp-${time_ist}-$$-IST.sql.gz"
 backup_month="${BACKUP_MONTH:-}"
 monthly_state_file="${BACKUP_TMP_DIR%/}/monthly-last-success"
 
@@ -59,7 +57,7 @@ trap 'rm -rf -- "$work_dir"' EXIT
 archive="$work_dir/$archive_name"
 checksum="$archive.sha256"
 
-printf 'Creating encrypted backup for %s.\n' "$today_ist"
+printf 'Creating compressed database backup for %s.\n' "$today_ist"
 mysqldump \
     --defaults-extra-file="$MYSQL_CNF_FILE" \
     --single-transaction \
@@ -69,10 +67,9 @@ mysqldump \
     --default-character-set=utf8mb4 \
     --hex-blob \
     "$DB_NAME" |
-    gzip -n -c |
-    age --encrypt --recipient "$AGE_RECIPIENT" > "$archive"
+    gzip -n -c > "$archive"
 
-[[ -s "$archive" ]] || fail "encrypted dump is empty"
+[[ -s "$archive" ]] || fail "compressed dump is empty"
 archive_bytes="$(stat -c '%s' "$archive")"
 archive_hash="$(sha256sum "$archive" | awk '{print $1}')"
 printf '%s  %s\n' "$archive_hash" "$archive_name" > "$checksum"
@@ -101,7 +98,7 @@ if [[ -n "$backup_month" ]]; then
     install -m 0600 "$work_dir/monthly-last-success" "$monthly_state_file"
 fi
 
-printf 'Encrypted R2 backup and checksum verification completed for %s.\n' "$today_ist"
+printf 'R2 backup upload and checksum verification completed for %s.\n' "$today_ist"
 if ! printf 'url = "%s"\n' "$HEALTHCHECKS_PING_URL" |
     curl --config - --fail --silent --max-time 10 >/dev/null 2>&1; then
     fail "backup completed, but Healthchecks success ping failed"
