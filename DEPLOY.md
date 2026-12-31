@@ -169,7 +169,7 @@ The application and backup client connect to MySQL over `127.0.0.1` TCP and use 
 2. Copy `deploy/nginx/temple-erp.conf` to `/etc/nginx/sites-available/temple-erp`, replace `erp.example.org`, symlink it into `/etc/nginx/sites-enabled/`, and disable the package's default site after confirming it is the stock default. Validate with `sudo nginx -t` and reload Nginx. Ensure no other server block listens on a public interface; this server listens only on `127.0.0.1:8080`.
 3. Configure a Cloudflare Access self-hosted application for the exact ERP hostname. Require an `Allow` policy containing the exact email addresses of authorized staff; do not allow everyone or create a bypass policy. Select only the intended identity provider(s). Test that an authorized staff identity reaches the ERP login and an unauthorized identity is denied. Cloudflare Tunnel hides the origin IP but does not authenticate visitors by itself.
 4. Configure the tunnel hostname to this loopback Nginx listener. Do not create a DNS record pointing directly at the VPS.
-5. Create one private R2 bucket. R2 encrypts stored objects at rest with Cloudflare-managed keys; the recurring backup is not client-side encrypted. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. The hourly snapshots are stored under `daily/`, so this keeps up to about 720 hourly restore points. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-day test lock. Do not apply a lock to the whole bucket or `daily/`.
+5. Create one private R2 bucket. R2 encrypts stored objects at rest with Cloudflare-managed keys; the recurring backup is not client-side encrypted. Configure `deploy/r2/daily-lifecycle.json` so only `daily/` objects expire after 30 days. The hourly snapshots are stored under `daily/YYYY-MM-DD/`, so this keeps up to about 720 hourly restore points. Configure native R2 Bucket Locks in the dashboard/API for `monthly/` with indefinite retention and `lock-test/` with a one-day test lock. Do not apply a lock to the whole bucket or `daily/`.
 6. Use a dedicated R2 token scoped to object read/write on this one bucket; do not grant bucket configuration, lock, lifecycle, account administration, or unrelated-bucket access to the VPS.
 7. Test Bucket Locks only with disposable objects under `lock-test/`. Confirm deletion and overwrite are refused by the short test rule before enabling monthly backups. Bucket locks protect objects from deletion/overwrite; test the dashboard settings and clean up only unprotected test objects.
 8. Configure Healthchecks to expect an hourly timer schedule. Its ping URL belongs only in `/etc/temple-erp/backup.env`; the script pings only after the R2 uploads and size checks succeed. A physical monthly copy is optional and separate.
@@ -363,7 +363,7 @@ There are no application-managed upload directories in this release. If uploads 
 
 ## 7. Configure hourly cloud backups and optional physical copy
 
-The VPS writes one compressed archive each hour (with up to a two-minute scheduling delay) under `daily/`, plus one monthly archive under `monthly/`. Daily-prefix objects expire after 30 days, giving about 720 hourly restore points; monthly objects have no expiry. Hourly snapshots use more storage than daily snapshots. There is no VPN, network share, or drive mount on the VPS. R2 encrypts objects at rest with Cloudflare-managed keys, but a person or token with R2 read access can download and read the database backup. The exact ERP field-encryption key remains important for reading encrypted PAN and bank fields after a restore; keep it in the MFA-protected password-manager vault described in section 1.
+The VPS writes one compressed archive each hour (with up to a two-minute scheduling delay) under `daily/YYYY-MM-DD/`. It also writes one daily snapshot under `monthly/YYYY-MM/YYYY-MM-DD/`. The `daily/` lifecycle expires each hourly object 30 days after its creation, giving about 720 hourly restore points. Objects under `monthly/` have no expiry and are locked indefinitely, so this retains about 365 daily snapshots per year. The same daily snapshot exists in both prefixes during its first 30 days. There is no VPN, network share, or drive mount on the VPS. R2 encrypts objects at rest with Cloudflare-managed keys, but a person or token with R2 read access can download and read the database backup. The exact ERP field-encryption key remains important for reading encrypted PAN and bank fields after a restore; keep it in the MFA-protected password-manager vault described in section 1.
 
 Install the backup configuration files with root ownership and mode `0640`. Create a writable temporary backup directory:
 
@@ -373,7 +373,7 @@ sudo chown root:temple-erp /etc/temple-erp/backup.env /etc/temple-erp/backup.cnf
 sudo chmod 0640 /etc/temple-erp/backup.env /etc/temple-erp/backup.cnf
 ```
 
-The script streams `mysqldump` through gzip, uploads each hourly archive and SHA-256 sidecar to `daily/`, and verifies object size. On the first successful backup of each IST month it also stores a unique archive and sidecar under `monthly/YYYY-MM/`. If the first monthly run fails or the VPS is offline, the next hourly run retries the monthly R2 archive. Do not rerun an intentionally forced monthly job with the same object name: indefinite Bucket Locks reject overwrites. Monthly objects have no expiry; hourly objects in `daily/` expire after 30 days. Bucket Locks protect monthly objects from deletion/overwrite, but are not encryption.
+The script streams `mysqldump` through gzip, uploads each hourly archive and SHA-256 sidecar to `daily/YYYY-MM-DD/`, and verifies object size. The first successful backup of each IST day also stores one daily snapshot and sidecar under `monthly/YYYY-MM/YYYY-MM-DD/`. The daily state is recorded only after that upload is verified, so if it fails or the VPS is offline, the next hourly run retries it; later hourly runs that day do not create more permanent monthly copies. Do not rerun an intentionally forced monthly job with the same object name: indefinite Bucket Locks reject overwrites. Monthly-prefix objects have no expiry; hourly objects under `daily/` expire after 30 days. Bucket Locks protect monthly objects from deletion/overwrite, but are not encryption.
 
 The following physical-drive procedure is optional. Skip it for cloud-only operation; do not wait for a physical drive before setting up and testing the R2 backups. If a drive is acquired later, use a temporary R2 token scoped to read/list for this bucket, verify the checksum before and after copying, and revoke the token afterward.
 
@@ -382,9 +382,11 @@ $ErrorActionPreference = 'Stop'
 $accountId = 'CLOUDFLARE_ACCOUNT_ID'
 $bucket = 'PRIVATE_BUCKET_NAME'
 $month = 'YYYY-MM'
+$day = 'YYYY-MM-DD'
 $endpoint = "https://$accountId.r2.cloudflarestorage.com"
-$downloadDir = "E:\temple-monthly\$month"
+$downloadDir = "E:\temple-monthly\$month\$day"
 if ($month -notmatch '^\d{4}-(0[1-9]|1[0-2])$') { throw 'Month must use YYYY-MM format.' }
+if ($day -notmatch '^\d{4}-\d{2}-\d{2}$' -or $day.Substring(0, 7) -ne $month) { throw 'Day must use YYYY-MM-DD and match the selected month.' }
 New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & icacls.exe $downloadDir /inheritance:r /grant:r "*${sid}:(F)" '*S-1-5-18:(F)' | Out-Null
@@ -400,11 +402,11 @@ try {
     }
     $env:AWS_DEFAULT_REGION = 'auto'
     $env:AWS_EC2_METADATA_DISABLED = 'true'
-    aws s3 ls "s3://$bucket/monthly/$month/" --endpoint-url $endpoint
-    if ($LASTEXITCODE -ne 0) { throw 'Could not list the monthly R2 prefix.' }
+    aws s3 ls "s3://$bucket/monthly/$month/$day/" --endpoint-url $endpoint
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list the selected daily monthly R2 prefix.' }
     $archiveName = 'temple-erp-REPLACE_WITH_EXACT_LISTED_NAME.sql.gz'
     if ($archiveName -notmatch '^temple-erp-[0-9T.-]+-IST\.sql\.gz$') { throw 'Set the exact archive name shown by the R2 listing.' }
-    $objectKey = "monthly/$month/$archiveName"
+    $objectKey = "monthly/$month/$day/$archiveName"
     $archive = Join-Path $downloadDir $archiveName
     $sidecar = "$archive.sha256"
     if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $sidecar)) { throw 'Refusing to overwrite an existing download; inspect it first.' }
@@ -442,7 +444,7 @@ sudo systemctl status temple-erp-backup.service
 sudo journalctl -u temple-erp-backup.service --since today
 ```
 
-Use the documented `BACKUP_MONTH=YYYY-MM` only when intentionally testing the monthly path in a disposable bucket; it forces a monthly copy even if the month already has a successful copy. Confirm R2 archive sizes/checksums, test a decompress-and-restore into a disposable database, confirm the monthly R2 archive, and confirm the Healthchecks success ping occurred last. Never test a restore over the live database. Then enable the timer and verify it:
+Use the documented `BACKUP_MONTH=YYYY-MM` only when intentionally testing the monthly path in a disposable bucket; it forces a daily snapshot under that month even if a snapshot for that day already exists. Confirm R2 archive sizes/checksums, test a decompress-and-restore into a disposable database, confirm the monthly R2 archive, and confirm the Healthchecks success ping occurred last. Never test a restore over the live database. Then enable the timer and verify it:
 
 ```bash
 sudo systemctl enable --now temple-erp-backup.timer

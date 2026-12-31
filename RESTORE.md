@@ -6,13 +6,12 @@ This procedure assumes the replacement server is authorized, hardened, and runni
 
 Before starting, retrieve through the temple's approved secure process:
 
-- A verified encrypted database archive from R2 (`daily/` or `monthly/`) or the temple's external monthly copy.
-- The matching `age` private identity from its separate offline backup.
+- A verified compressed database archive (`.sql.gz`) from R2 (`daily/YYYY-MM-DD/` or `monthly/YYYY-MM/YYYY-MM-DD/`) or the temple's external monthly copy.
 - The exact `FIELD_ENCRYPTION_KEY` used by the source database from its separate safe copy.
 - The matching application release/configuration, MySQL credentials, Cloudflare Tunnel credentials, and Access/DNS recovery details.
 - The backup archive's `.sha256` sidecar and the preflight/import reconciliation report.
 
-Neither the age identity nor field-encryption key is stored in the database archive. If either key is missing or incorrect, stop; do not generate a replacement and overwrite encrypted values.
+The field-encryption key is not stored in the database archive. If it is missing or incorrect, stop; do not generate a replacement and overwrite encrypted values.
 
 ## 1. Secure and prepare the new VPS
 
@@ -41,33 +40,24 @@ Use a separate, temporary private R2 credential with read access to the selected
 install -d -m 0700 "$HOME/temple-restore"
 cd "$HOME/temple-restore"
 # Download archive and its .sha256 sidecar using the approved R2 method.
-sha256sum --check temple-erp-ARCHIVE.sql.gz.age.sha256
+sha256sum --check temple-erp-ARCHIVE.sql.gz.sha256
 ```
 
 If the checksum fails, the sidecar is missing, or archive identity/date is unclear, stop and retrieve another verified copy.
 
 ## 3. Restore without writing plaintext SQL to disk
 
-Ensure the target `temple_erp` database is empty. If it is not empty, do not overwrite or drop it; isolate it and follow the incident/recovery approval process. Temporarily transfer the offline `age` identity to the restore operator's private `/run` directory on the VPS, mode `0600`; this location is memory-backed on Ubuntu. Never copy it into the repository, database backup, or permanent `/etc` configuration. Decrypt and import as a stream:
+Ensure the target `temple_erp` database is empty. If it is not empty, do not overwrite or drop it; isolate it and follow the incident/recovery approval process. Import the compressed SQL archive as a stream so plaintext SQL is not written to disk:
 
 ```bash
-sudo install -d -o "$USER" -g "$USER" -m 0700 /run/temple-restore
-sudo install -o "$USER" -g "$USER" -m 0600 /secure-transfer/age-identity.txt /run/temple-restore/age-identity.txt
-set +e
 set -o pipefail
-age --decrypt --identity /run/temple-restore/age-identity.txt temple-erp-ARCHIVE.sql.gz.age \
-  | gzip -dc \
-  | sudo mysql --default-character-set=utf8mb4 temple_erp
-restore_status=$?
-rm -- /run/temple-restore/age-identity.txt
-rmdir /run/temple-restore
-if [ "$restore_status" -ne 0 ]; then
+if ! gzip -dc temple-erp-ARCHIVE.sql.gz | sudo mysql --default-character-set=utf8mb4 temple_erp; then
     echo "Restore failed; keep the database isolated for investigation." >&2
-    exit "$restore_status"
+    exit 1
 fi
 ```
 
-The age private identity must be readable only by the restore operator and must be removed immediately after successful restoration. Keep its separate offline copy. The SQL stream is sensitive while in memory; run this only on the secured VPS over a trusted session.
+The SQL stream is sensitive while in memory; run this only on the secured VPS over a trusted session.
 
 Create/recreate the least-privilege MySQL users separately as documented in [DEPLOY.md](./DEPLOY.md#3-create-least-privilege-mysql-accounts); MySQL account grants are not restored from the application database dump.
 
@@ -103,6 +93,6 @@ sudo systemctl enable --now nginx mysql temple-erp cloudflared temple-erp-backup
 sudo systemctl status temple-erp nginx mysql cloudflared temple-erp-backup.timer
 ```
 
-Run a fresh encrypted R2 backup and test restoring it into a separate disposable database before closing the recovery event. Each month, an authorized operator manually downloads the monthly R2 archive and checksum sidecar, verifies SHA-256, copies both to the temple's physical drive, and verifies the copied archive checksum again. Do not configure a VPN mount or network drive on the VPS.
+Run a fresh compressed R2 backup and test restoring it into a separate disposable database before closing the recovery event. Each month, an authorized operator manually downloads the monthly R2 archive and checksum sidecar, verifies SHA-256, copies both to the temple's physical drive, and verifies the copied archive checksum again. Do not configure a VPN mount or network drive on the VPS.
 
-Retain the age identity and field-encryption key in separate controlled offline locations. Retain the source JSON snapshot and reconciliation report according to temple policy; routine SQL backups do not include source JSON or application uploads.
+Retain the field-encryption key in a controlled offline location. Retain the source JSON snapshot and reconciliation report according to temple policy; routine SQL backups do not include source JSON or application uploads.

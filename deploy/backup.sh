@@ -37,13 +37,13 @@ today_ist="$(TZ=Asia/Kolkata date +%F)"
 time_ist="$(TZ=Asia/Kolkata date +%Y%m%dT%H%M%S%N)"
 archive_name="temple-erp-${time_ist}-$$-IST.sql.gz"
 backup_month="${BACKUP_MONTH:-}"
-monthly_state_file="${BACKUP_TMP_DIR%/}/monthly-last-success"
+monthly_state_file="${BACKUP_TMP_DIR%/}/monthly-last-successful-day"
 
 install -d -m 0700 "$BACKUP_TMP_DIR"
 if [[ -z "$backup_month" ]]; then
     current_month="${today_ist:0:7}"
-    last_successful_month="$(cat "$monthly_state_file" 2>/dev/null || true)"
-    if [[ "${today_ist##*-}" == "01" || "$last_successful_month" != "$current_month" ]]; then
+    last_successful_day="$(cat "$monthly_state_file" 2>/dev/null || true)"
+    if [[ "$last_successful_day" != "$today_ist" ]]; then
         backup_month="$current_month"
     fi
 fi
@@ -56,6 +56,7 @@ trap 'rm -rf -- "$work_dir"' EXIT
 
 archive="$work_dir/$archive_name"
 checksum="$archive.sha256"
+daily_key="daily/${today_ist}/${archive_name}"
 
 printf 'Creating compressed database backup for %s.\n' "$today_ist"
 mysqldump \
@@ -75,16 +76,16 @@ archive_hash="$(sha256sum "$archive" | awk '{print $1}')"
 printf '%s  %s\n' "$archive_hash" "$archive_name" > "$checksum"
 
 aws s3 cp --only-show-errors --endpoint-url "$endpoint" \
-    "$archive" "s3://${R2_BUCKET}/daily/${archive_name}"
+    "$archive" "s3://${R2_BUCKET}/${daily_key}"
 aws s3 cp --only-show-errors --endpoint-url "$endpoint" \
-    "$checksum" "s3://${R2_BUCKET}/daily/${archive_name}.sha256"
+    "$checksum" "s3://${R2_BUCKET}/${daily_key}.sha256"
 verify_daily_bytes="$(aws s3api head-object --endpoint-url "$endpoint" \
-    --bucket "$R2_BUCKET" --key "daily/${archive_name}" \
+    --bucket "$R2_BUCKET" --key "$daily_key" \
     --query ContentLength --output text)"
 [[ "$verify_daily_bytes" == "$archive_bytes" ]] || fail "R2 daily object size verification failed"
 
 if [[ -n "$backup_month" ]]; then
-    monthly_key="monthly/${backup_month}/${archive_name}"
+    monthly_key="monthly/${backup_month}/${today_ist}/${archive_name}"
     aws s3 cp --only-show-errors --endpoint-url "$endpoint" \
         "$archive" "s3://${R2_BUCKET}/${monthly_key}"
     aws s3 cp --only-show-errors --endpoint-url "$endpoint" \
@@ -94,8 +95,8 @@ if [[ -n "$backup_month" ]]; then
         --query ContentLength --output text)"
     [[ "$verify_monthly_bytes" == "$archive_bytes" ]] || fail "R2 monthly object size verification failed"
 
-    printf '%s\n' "$backup_month" > "$work_dir/monthly-last-success"
-    install -m 0600 "$work_dir/monthly-last-success" "$monthly_state_file"
+    printf '%s\n' "$today_ist" > "$work_dir/monthly-last-successful-day"
+    install -m 0600 "$work_dir/monthly-last-successful-day" "$monthly_state_file"
 fi
 
 printf 'R2 backup upload and checksum verification completed for %s.\n' "$today_ist"

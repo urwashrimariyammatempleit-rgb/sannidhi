@@ -1,5 +1,5 @@
 [Unit]
-Description=Encrypted Temple ERP database backup to Cloudflare R2
+Description=Compressed Temple ERP database backup to Cloudflare R2
 Wants=network-online.target
 After=network-online.target mysql.service
 Requires=mysql.service
