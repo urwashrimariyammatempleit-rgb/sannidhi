@@ -10,7 +10,7 @@ export const userRoleLabels: Record<UserRole, string> = {
 // Keys match the client module paths (without the leading slash).
 export const erpModules = [
   { key: 'nitya-seva', name: 'Nitya Seva', path: '/nitya-seva' },
-  { key: 'shashwat-seva', name: 'Shashwat Seva', path: '/shashwat-seva' },
+  { key: 'shashwat-seva', name: 'Shashwatha Seva', path: '/shashwat-seva' },
   { key: 'donation', name: 'Donation', path: '/donation' },
   { key: 'miscellaneous-receipts', name: 'Miscellaneous Receipts', path: '/miscellaneous-receipts' },
   { key: 'coupons', name: 'Coupons', path: '/coupons' },

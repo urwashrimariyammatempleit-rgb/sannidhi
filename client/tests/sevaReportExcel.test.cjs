@@ -83,6 +83,23 @@ function assertWorkbook(files, lastColumn, lastDataRow, lastRow) {
   assert.match(styles, /<left style="thin"/)
 }
 
+function completeSevaPaymentHelpers() {
+  const emptyPayment = () => ({
+    cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, other: 0, total: 0,
+  })
+  const distributeAmountByItemWeights = extractFunction(
+    'CompleteSevaReport.tsx',
+    'distributeAmountByItemWeights',
+    {},
+  )
+  const distributePaymentByItems = extractFunction(
+    'CompleteSevaReport.tsx',
+    'distributePaymentByItems',
+    { distributeAmountByItemWeights, emptyPayment },
+  )
+  return { emptyPayment, distributePaymentByItems }
+}
+
 test('Nitya export includes saved token numbers without changing the Shashwatha layout', async () => {
   const booking = {
     receiptNumber: 'NS-001',
@@ -346,8 +363,9 @@ test('Nitya Seva receipt renders token number separately and preserves legacy Sh
 })
 
 test('Complete Seva coupon export splits one, two, and three items without repeating receipt payments', () => {
+  const { distributePaymentByItems } = completeSevaPaymentHelpers()
   const couponReportRows = extractFunction('CompleteSevaReport.tsx', 'couponReportRows', {
-    emptyPayment: () => ({ cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, total: 0 }),
+    distributePaymentByItems,
   })
   const scenarios = [
     [{ name: 'Queen Puja', quantity: 4, amount: 400 }],
@@ -376,7 +394,7 @@ test('Complete Seva coupon export splits one, two, and three items without repea
     const transactionTotal = couponItems.reduce((sum, item) => sum + item.amount, 0)
     const paymentBucket = paymentBuckets[scenarioIndex]
     const receiptPayment = {
-      cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, total: transactionTotal,
+      cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, other: 0, total: transactionTotal,
       [paymentBucket]: transactionTotal,
     }
     const rows = couponReportRows([{
@@ -419,7 +437,138 @@ test('Complete Seva coupon export splits one, two, and three items without repea
   })
 })
 
+test('Complete Seva item payments allocate each mode proportionally without losing cents', () => {
+  const { distributePaymentByItems } = completeSevaPaymentHelpers()
+  const allocations = distributePaymentByItems({
+    cash: 10.01,
+    cheque: 0,
+    online: 0,
+    pos: 0,
+    upi: 5.01,
+    other: 0,
+    total: 15.02,
+  }, [{ amount: 70 }, { amount: 30 }])
+
+  assert.deepEqual(allocations.map(({ cash, upi, total }) => ({ cash, upi, total })), [
+    { cash: 7.01, upi: 3.51, total: 10.52 },
+    { cash: 3, upi: 1.5, total: 4.5 },
+  ])
+  assert.equal(allocations.reduce((sum, item) => sum + item.cash, 0), 10.01)
+  assert.equal(allocations.reduce((sum, item) => sum + item.upi, 0), 5.01)
+  assert.equal(allocations.reduce((sum, item) => sum + item.total, 0), 15.02)
+})
+
+test('Complete Seva workbook shows allocated methods in the detailed summary and totals', async () => {
+  const { distributePaymentByItems } = completeSevaPaymentHelpers()
+  const emptyPayment = () => ({
+    cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, other: 0, total: 0,
+  })
+  const addPaymentTotals = extractFunction('CompleteSevaReport.tsx', 'addPaymentTotals', {})
+  const row = {
+    category: 'nitya',
+    status: 'ACTIVE',
+    createdAt: '2026-12-13',
+    receiptAmount: 15.02,
+    payment: { cash: 10.01, cheque: 0, online: 0, pos: 0, upi: 5.01, other: 0, total: 15.02 },
+    summaryItems: [
+      { sevaName: 'ಅನ್ನದಾನ ಸೇವೆ', quantity: 1, amount: 70, sevaKey: 'nitya:one' },
+      { sevaName: 'ಅನ್ನದಾನ ಸೇವೆ', quantity: 1, amount: 30, sevaKey: 'nitya:two' },
+    ],
+  }
+  const hallRow = {
+    ...row,
+    category: 'hall',
+    hallDetails: [
+      { hallName: 'Main Hall', chargeName: 'Rent', lineTotalRupees: 70 },
+      { hallName: 'Main Hall', chargeName: 'Cleaning', lineTotalRupees: 30 },
+    ],
+  }
+  const exportExcel = extractFunction('CompleteSevaReport.tsx', 'exportExcel', {
+    appliedFilters: { fromDate: '2026-12-13', toDate: '2026-12-13', deityId: 'all', sevaKey: 'all' },
+    categoryLabels: {
+      nitya: 'Nitya Seva', shashwatha: 'Shashwatha Seva', donation: 'Donation',
+      miscellaneous: 'Miscellaneous', coupons: 'Coupons', hall: 'Hall Booking', photo: 'Photo Sales',
+    },
+    categoryRows: () => [],
+    categoryTotals: emptyPayment,
+    completeSevaReceiptHeadings: () => [],
+    completeSevaReceiptRows: () => [],
+    coupons: [],
+    filteredRows: [row, hallRow],
+    formatDate: () => '2026-12-13',
+    formatDateTime: () => '13-12-2026',
+    formatRupees: (amount) => String(amount),
+    grandTotal: emptyPayment(),
+    modeDetail: () => '',
+    nityaSevas: [
+      { id: 'one', sevaName: 'ಅನ್ನದಾನ ಸೇವೆ', isAmountEditable: true, bhatSevaPayment: 0 },
+      { id: 'two', sevaName: 'ಅನ್ನದಾನ ಸೇವೆ', isAmountEditable: false, bhatSevaPayment: 0 },
+    ],
+    photoTransactions: [],
+    receiptHeadings: [],
+    shashwathaSevas: [],
+    summaryItemsForFilters: (item) => item.summaryItems,
+    templeDateKey: () => '2026-12-13',
+    emptyPayment,
+    distributePaymentByItems,
+    addPaymentTotals,
+  })
+
+  const previous = {
+    URL: globalThis.URL,
+    document: globalThis.document,
+    window: globalThis.window,
+  }
+  let capturedBlob
+  globalThis.URL = {
+    createObjectURL: (blob) => { capturedBlob = blob; return 'blob:test' },
+    revokeObjectURL: () => {},
+  }
+  globalThis.document = { createElement: () => ({ click: () => {} }) }
+  globalThis.window = { setTimeout: () => {} }
+  try {
+    exportExcel()
+    const xml = await capturedBlob.text()
+    assert.match(xml, /ss:ExpandedColumnCount="12"/)
+    assert.match(xml, /Cash Received \(₹\)/)
+    assert.match(xml, /UPI Received \(₹\)/)
+    assert.match(xml, /Other Received \(₹\)/)
+    assert.match(xml, /TOTAL INCOME/)
+
+    const firstItemStart = xml.indexOf('ಅನ್ನದಾನ ಕಾಣಿಕೆ')
+    const firstItemRow = xml.slice(firstItemStart, xml.indexOf('</Row>', firstItemStart))
+    assert.match(firstItemRow, /<Data ss:Type="Number">7\.01<\/Data>/)
+    assert.match(firstItemRow, /<Data ss:Type="Number">3\.51<\/Data>/)
+    assert.match(firstItemRow, /<Data ss:Type="Number">10\.52<\/Data>/)
+    assert.ok(xml.indexOf('ಅನ್ನದಾನ ಕಾಣಿಕೆ') < xml.indexOf('ಅನ್ನದಾನ ಸೇವೆ'))
+    assert.match(xml, /ಅನ್ನದಾನ ಸೇವೆ/)
+    const staticItemStart = xml.indexOf('ಅನ್ನದಾನ ಸೇವೆ')
+    const staticItemRow = xml.slice(staticItemStart, xml.indexOf('</Row>', staticItemStart))
+    assert.match(staticItemRow, /<Data ss:Type="Number">3<\/Data>/)
+    assert.match(staticItemRow, /<Data ss:Type="Number">1\.5<\/Data>/)
+    assert.match(staticItemRow, /<Data ss:Type="Number">4\.5<\/Data>/)
+    const hallItemStart = xml.indexOf('Main Hall - Rent')
+    const hallItemRow = xml.slice(hallItemStart, xml.indexOf('</Row>', hallItemStart))
+    assert.match(hallItemRow, /<Data ss:Type="Number">7\.01<\/Data>/)
+    assert.match(hallItemRow, /<Data ss:Type="Number">3\.51<\/Data>/)
+    assert.match(hallItemRow, /<Data ss:Type="Number">10\.52<\/Data>/)
+
+    const totalStart = xml.indexOf('TOTAL SEVA SUMMARY')
+    const totalRow = xml.slice(totalStart, xml.indexOf('</Row>', totalStart))
+    assert.match(totalRow, /<Data ss:Type="Number">20\.02<\/Data>/)
+    assert.match(totalRow, /<Data ss:Type="Number">10\.02<\/Data>/)
+    assert.match(totalRow, /<Data ss:Type="Number">30\.04<\/Data>/)
+  } finally {
+    globalThis.URL = previous.URL
+    if (previous.document === undefined) delete globalThis.document
+    else globalThis.document = previous.document
+    if (previous.window === undefined) delete globalThis.window
+    else globalThis.window = previous.window
+  }
+})
+
 test('Complete Seva worksheets replace Nitya demographics with saved tokens and emit coupon item payments', () => {
+  const { distributePaymentByItems } = completeSevaPaymentHelpers()
   const headings = extractFunction('CompleteSevaReport.tsx', 'completeSevaReceiptHeadings', {
     receiptHeadings: [
       'Receipt Number', 'Receipt Date', 'Devotee Name', 'Mobile Number',
@@ -429,7 +578,7 @@ test('Complete Seva worksheets replace Nitya demographics with saved tokens and 
     ],
   })
   const couponReportRows = extractFunction('CompleteSevaReport.tsx', 'couponReportRows', {
-    emptyPayment: () => ({ cash: 0, cheque: 0, online: 0, pos: 0, upi: 0, total: 0 }),
+    distributePaymentByItems,
   })
   const sortNityaSevaRowsByToken = extractFunction(
     'CompleteSevaReport.tsx',

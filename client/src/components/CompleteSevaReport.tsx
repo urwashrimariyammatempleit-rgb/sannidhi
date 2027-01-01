@@ -89,6 +89,60 @@ type SummaryRow = {
   bhatCommission: number
 }
 
+function distributeAmountByItemWeights(amount: number, itemAmounts: number[]): number[] {
+  const totalCents = Math.round(amount * 100)
+  const itemWeights = itemAmounts.map((itemAmount) => Math.max(0, Math.round(itemAmount * 100)))
+  const totalWeight = itemWeights.reduce((sum, weight) => sum + weight, 0)
+  let cumulativeWeight = 0
+  let allocatedCents = 0
+
+  return itemWeights.map((weight, index) => {
+    cumulativeWeight += totalWeight > 0 ? weight : 1
+    const cumulativeCents = index === itemWeights.length - 1
+      ? totalCents
+      : Math.round(totalCents * cumulativeWeight / (totalWeight || itemWeights.length))
+    const itemCents = cumulativeCents - allocatedCents
+    allocatedCents = cumulativeCents
+    return itemCents / 100
+  })
+}
+
+function distributePaymentByItems(
+  payment: PaymentTotals,
+  items: Array<{ amount: number }>,
+): PaymentTotals[] {
+  const paymentFields: Array<Exclude<keyof PaymentTotals, 'total'>> = [
+    'cash', 'cheque', 'online', 'pos', 'upi', 'other',
+  ]
+  const payments = items.map(() => emptyPayment())
+  for (const field of paymentFields) {
+    const allocations = distributeAmountByItemWeights(
+      payment[field] ?? 0,
+      items.map((item) => item.amount),
+    )
+    allocations.forEach((amount, index) => {
+      payments[index][field] = amount
+    })
+  }
+  payments.forEach((itemPayment) => {
+    itemPayment.total = [
+      itemPayment.cash, itemPayment.cheque, itemPayment.online,
+      itemPayment.pos, itemPayment.upi, itemPayment.other,
+    ].reduce((sum, amount) => sum + Math.round(amount * 100), 0) / 100
+  })
+  return payments
+}
+
+function addPaymentTotals(target: PaymentTotals, source: PaymentTotals): void {
+  const paymentFields: Array<Exclude<keyof PaymentTotals, 'total'>> = [
+    'cash', 'cheque', 'online', 'pos', 'upi', 'other',
+  ]
+  paymentFields.forEach((field) => {
+    target[field] = (Math.round(target[field] * 100) + Math.round(source[field] * 100)) / 100
+  })
+  target.total = paymentFields.reduce((sum, field) => sum + Math.round(target[field] * 100), 0) / 100
+}
+
 function couponReportRows(
   rows: CompleteRow[],
   formatAmount: (amount: number) => string,
@@ -96,33 +150,7 @@ function couponReportRows(
   return rows.flatMap((row) => {
     if (row.category !== 'coupons' || row.summaryItems.length === 0) return [row]
 
-    const distributePayment = (amount: number): number[] => {
-      const totalCents = Math.round(amount * 100)
-      const itemWeights = row.summaryItems.map((item) => Math.max(0, Math.round(item.amount * 100)))
-      const totalWeight = itemWeights.reduce((sum, weight) => sum + weight, 0)
-      let cumulativeWeight = 0
-      let allocatedCents = 0
-
-      return itemWeights.map((weight, index) => {
-        cumulativeWeight += totalWeight > 0 ? weight : 1
-        const cumulativeCents = index === itemWeights.length - 1
-          ? totalCents
-          : Math.round(totalCents * cumulativeWeight / (totalWeight || itemWeights.length))
-        const itemCents = cumulativeCents - allocatedCents
-        allocatedCents = cumulativeCents
-        return itemCents / 100
-      })
-    }
-
-    const payments = {
-      cash: distributePayment(row.payment.cash),
-      cheque: distributePayment(row.payment.cheque),
-      online: distributePayment(row.payment.online),
-      pos: distributePayment(row.payment.pos),
-      upi: distributePayment(row.payment.upi),
-      other: distributePayment(row.payment.other),
-      total: distributePayment(row.payment.total),
-    }
+    const payments = distributePaymentByItems(row.payment, row.summaryItems)
 
     return row.summaryItems.map((item, index) => ({
       ...row,
@@ -135,15 +163,7 @@ function couponReportRows(
       deityId: item.deityId,
       deityName: item.deityName,
       sevaKey: item.sevaKey,
-      payment: {
-        cash: payments.cash[index],
-        cheque: payments.cheque[index],
-        online: payments.online[index],
-        pos: payments.pos[index],
-        upi: payments.upi[index],
-        other: payments.other[index],
-        total: payments.total[index],
-      },
+      payment: payments[index],
       summaryItems: [item],
     }))
   })
@@ -855,6 +875,7 @@ export default function CompleteSevaReport() {
       name: string
       quantity: number
       amount: number
+      payment: PaymentTotals
       commission: number
       status: 'ACTIVE' | 'CANCELLED'
       cancellationReason: string
@@ -873,6 +894,7 @@ export default function CompleteSevaReport() {
             name: 'Hall Booking',
             quantity: 0,
             amount: 0,
+            payment: emptyPayment(),
             commission: 0,
             status: row.status === 'CANCELLED' ? 'CANCELLED' : 'ACTIVE',
             cancellationReason: row.cancellationReason ?? '',
@@ -880,15 +902,21 @@ export default function CompleteSevaReport() {
           }
           existing.quantity += row.status === 'CANCELLED' ? 0 : 1
           existing.amount += row.status === 'CANCELLED' ? 0 : row.receiptAmount
+          addPaymentTotals(existing.payment, row.payment)
           detailedSummary.set(key, existing)
         } else {
-          hallLines.forEach((line) => {
+          const itemPayments = distributePaymentByItems(
+            row.payment,
+            hallLines.map((line) => ({ amount: line.lineTotalRupees })),
+          )
+          hallLines.forEach((line, index) => {
             const key = `${receiptDate}|${line.hallName} - ${line.chargeName}|${row.status}`
             const existing = detailedSummary.get(key) ?? {
               date: receiptDate,
               name: `${line.hallName} - ${line.chargeName}`,
               quantity: 0,
               amount: 0,
+              payment: emptyPayment(),
               commission: 0,
               status: row.status === 'CANCELLED' ? 'CANCELLED' : 'ACTIVE',
               cancellationReason: row.cancellationReason ?? '',
@@ -896,19 +924,31 @@ export default function CompleteSevaReport() {
             }
             existing.quantity += row.status === 'CANCELLED' ? 0 : 1
             existing.amount += row.status === 'CANCELLED' ? 0 : line.lineTotalRupees
+            addPaymentTotals(existing.payment, itemPayments[index])
             detailedSummary.set(key, existing)
           })
         }
         return
       }
 
-      summaryItemsForFilters(row, appliedFilters).forEach((item) => {
-        const key = `${receiptDate}|${item.sevaName}|${row.status}`
+      const selectedItems = new Set(summaryItemsForFilters(row, appliedFilters))
+      const itemPayments = distributePaymentByItems(row.payment, row.summaryItems)
+      row.summaryItems.forEach((item, index) => {
+        if (!selectedItems.has(item)) return
+        const nityaMaster = row.category === 'nitya'
+          ? nityaSevas.find((seva) => seva.id === item.sevaKey.slice('nitya:'.length))
+          : undefined
+        const summaryName = nityaMaster?.isAmountEditable &&
+          item.sevaName.trim() === 'ಅನ್ನದಾನ ಸೇವೆ'
+          ? 'ಅನ್ನದಾನ ಕಾಣಿಕೆ'
+          : item.sevaName
+        const key = `${receiptDate}|${summaryName}|${row.status}`
         const existing = detailedSummary.get(key) ?? {
           date: receiptDate,
-          name: item.sevaName,
+          name: summaryName,
           quantity: 0,
           amount: 0,
+          payment: emptyPayment(),
           commission: 0,
           status: row.status === 'CANCELLED' ? 'CANCELLED' : 'ACTIVE',
           cancellationReason: row.cancellationReason ?? '',
@@ -917,9 +957,9 @@ export default function CompleteSevaReport() {
         if (row.status !== 'CANCELLED') {
           existing.quantity += item.quantity
           existing.amount += item.amount
+          addPaymentTotals(existing.payment, itemPayments[index])
           if (row.category === 'nitya') {
-            const master = nityaSevas.find((seva) => seva.id === item.sevaKey.slice('nitya:'.length))
-            existing.commission += item.quantity * (master?.bhatSevaPayment ?? 0)
+            existing.commission += item.quantity * (nityaMaster?.bhatSevaPayment ?? 0)
           } else if (row.category === 'shashwatha') {
             const master = shashwathaSevas.find((seva) => seva.id === item.sevaKey.slice('shashwatha:'.length))
             existing.commission += item.quantity * (master?.bhatSevaPayment ?? 0)
@@ -1056,24 +1096,28 @@ export default function CompleteSevaReport() {
 
     const detailedSummaryTotals = detailedSummaryRows
       .filter((row) => row.status !== 'CANCELLED')
-      .reduce((total, row) => ({
-        quantity: total.quantity + row.quantity,
-        amount: total.amount + row.amount,
-        commission: total.commission + row.commission,
-      }), { quantity: 0, amount: 0, commission: 0 })
+      .reduce((total, row) => {
+        total.quantity += row.quantity
+        total.amount += row.amount
+        total.commission += row.commission
+        addPaymentTotals(total.payment, row.payment)
+        return total
+      }, { quantity: 0, amount: 0, commission: 0, payment: emptyPayment() })
 
     const mergedWorksheet = `
       <Worksheet ss:Name="SEVA SUMMARY &amp; TOTAL INCOME">
-        <Table ss:ExpandedColumnCount="8" ss:ExpandedRowCount="${detailedSummaryRows.length + modules.length + 7}">
-          <Column ss:Width="85"/>
-          <Column ss:Width="180"/>
-          <Column ss:Width="60"/>
-          <Column ss:Width="90"/>
-          <Column ss:Width="90"/>
-          <Row>${'<Cell ss:MergeAcross="4" ss:StyleID="Title"><Data ss:Type="String">SEVA SUMMARY &amp; TOTAL INCOME</Data></Cell>'}</Row>
-          <Row>${'<Cell ss:MergeAcross="4" ss:StyleID="Section"><Data ss:Type="String">DETAILED SEVA SUMMARY</Data></Cell>'}</Row>
+        <Table ss:ExpandedColumnCount="12" ss:ExpandedRowCount="${detailedSummaryRows.length + modules.length + 7}">
+          ${[85, 180, 60, 90, 90, 90, 90, 90, 90, 90, 100, 90]
+            .map((width) => `<Column ss:Width="${width}"/>`).join('')}
+          <Row>${'<Cell ss:MergeAcross="11" ss:StyleID="Title"><Data ss:Type="String">SEVA SUMMARY &amp; TOTAL INCOME</Data></Cell>'}</Row>
+          <Row>${'<Cell ss:MergeAcross="11" ss:StyleID="Section"><Data ss:Type="String">DETAILED SEVA SUMMARY</Data></Cell>'}</Row>
           <Row>
-            ${['Date', 'Seva / Item Name', 'Quantity', 'Seva Amount (₹)', 'Commission (₹)']
+            ${[
+              'Date', 'Seva / Item Name', 'Quantity', 'Seva Amount (₹)',
+              'Cash Received (₹)', 'Cheque Received (₹)', 'Online Received (₹)',
+              'POS Received (₹)', 'UPI Received (₹)', 'Other Received (₹)',
+              'Total Received (₹)', 'Commission (₹)',
+            ]
              .map((heading) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEscape(heading)}</Data></Cell>`).join('')}
           </Row>
           ${detailedSummaryRows.map((row) =>
@@ -1082,6 +1126,9 @@ export default function CompleteSevaReport() {
               <Cell><Data ss:Type="String">${xmlEscape(row.name)}</Data></Cell>
               <Cell ss:StyleID="Quantity"><Data ss:Type="Number">${row.quantity}</Data></Cell>
               <Cell ss:StyleID="Currency"><Data ss:Type="Number">${row.amount}</Data></Cell>
+              ${[row.payment.cash, row.payment.cheque, row.payment.online, row.payment.pos,
+                row.payment.upi, row.payment.other, row.payment.total]
+                .map((amount) => `<Cell ss:StyleID="Currency"><Data ss:Type="Number">${amount}</Data></Cell>`).join('')}
               <Cell ss:StyleID="Currency"><Data ss:Type="Number">${row.commission}</Data></Cell>
             </Row>`
           ).join('')}
@@ -1089,6 +1136,15 @@ export default function CompleteSevaReport() {
             <Cell ss:MergeAcross="1" ss:StyleID="GrandTotal"><Data ss:Type="String">TOTAL SEVA SUMMARY</Data></Cell>
             <Cell ss:StyleID="GrandTotalQuantity"><Data ss:Type="Number">${detailedSummaryTotals.quantity}</Data></Cell>
             <Cell ss:StyleID="GrandTotalCurrency"><Data ss:Type="Number">${detailedSummaryTotals.amount}</Data></Cell>
+            ${[
+              detailedSummaryTotals.payment.cash,
+              detailedSummaryTotals.payment.cheque,
+              detailedSummaryTotals.payment.online,
+              detailedSummaryTotals.payment.pos,
+              detailedSummaryTotals.payment.upi,
+              detailedSummaryTotals.payment.other,
+              detailedSummaryTotals.payment.total,
+            ].map((amount) => `<Cell ss:StyleID="GrandTotalCurrency"><Data ss:Type="Number">${amount}</Data></Cell>`).join('')}
             <Cell ss:StyleID="GrandTotalCurrency"><Data ss:Type="Number">${detailedSummaryTotals.commission}</Data></Cell>
           </Row>
           <Row></Row>
