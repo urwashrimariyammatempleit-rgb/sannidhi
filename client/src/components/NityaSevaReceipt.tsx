@@ -39,11 +39,12 @@ function formatDate(value: string): string {
 function formatEveryYearDate(value: string): string {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return '—'
-  return new Intl.DateTimeFormat('en-IN', {
+  const monthDay = new Intl.DateTimeFormat('en-IN', {
     day: '2-digit',
     month: '2-digit',
     timeZone: 'Asia/Kolkata',
   }).format(date).replace(/\//g, '-')
+  return `${monthDay} every year`
 }
 
 function formatDateTime(value: string): { date: string; time: string } {
