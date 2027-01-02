@@ -36,6 +36,16 @@ function formatDate(value: string): string {
   }).format(new Date(value)).replace(/\//g, '-')
 }
 
+function formatEveryYearDate(value: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  }).format(date).replace(/\//g, '-')
+}
+
 function formatDateTime(value: string): { date: string; time: string } {
   const date = formatDate(value)
   const time = new Intl.DateTimeFormat('en-IN', {
@@ -122,7 +132,7 @@ export default function NityaSevaReceipt({
             <th>{isNityaBooking ? 'Token No.' : 'Token'}</th>
             <th>Rate</th>
             <th>Qty</th>
-            <th>Seva Date (once)</th>
+            <th>{isNityaBooking ? 'Seva Date (once)' : 'Seva Date (every year)'}</th>
             <th>Total (Rs.)</th>
           </tr>
         </thead>
@@ -135,7 +145,7 @@ export default function NityaSevaReceipt({
               <td>{tokenLabel(item)}</td>
               <td>{formatAmount(item.unitAmountRupees)}</td>
               <td>{item.quantity}</td>
-              <td>{formatDate(item.performanceDate)}</td>
+              <td>{isNityaBooking ? formatDate(item.performanceDate) : formatEveryYearDate(item.performanceDate)}</td>
               <td>{formatAmount(item.totalAmountRupees)}</td>
             </tr>
           ))}
