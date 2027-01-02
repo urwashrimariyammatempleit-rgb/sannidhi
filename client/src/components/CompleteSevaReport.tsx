@@ -862,11 +862,10 @@ export default function CompleteSevaReport() {
     )
 
     const modules: unknown[][] = [
-      ['Module', 'Cash', 'Cheque', 'Online', 'POS', 'UPI', 'Other', 'Total'],
+      ['Module', 'Cash', 'Cheque', 'UPI', 'Other', 'Total'],
       ...(['nitya', 'shashwatha', 'donation', 'miscellaneous', 'coupons', 'hall', 'photo'] as Category[])
         .map((category) => [categoryLabels[category], categoryTotals(category).cash,
-          categoryTotals(category).cheque, categoryTotals(category).online,
-          categoryTotals(category).pos, categoryTotals(category).upi, categoryTotals(category).other,
+          categoryTotals(category).cheque, categoryTotals(category).upi, categoryTotals(category).other,
           categoryTotals(category).total]),
     ]
 
@@ -1106,16 +1105,15 @@ export default function CompleteSevaReport() {
 
     const mergedWorksheet = `
       <Worksheet ss:Name="SEVA SUMMARY &amp; TOTAL INCOME">
-        <Table ss:ExpandedColumnCount="12" ss:ExpandedRowCount="${detailedSummaryRows.length + modules.length + 7}">
-          ${[85, 180, 60, 90, 90, 90, 90, 90, 90, 90, 100, 90]
+        <Table ss:ExpandedColumnCount="10" ss:ExpandedRowCount="${detailedSummaryRows.length + modules.length + 7}">
+          ${[85, 180, 60, 90, 90, 90, 90, 90, 100, 90]
             .map((width) => `<Column ss:Width="${width}"/>`).join('')}
-          <Row>${'<Cell ss:MergeAcross="11" ss:StyleID="Title"><Data ss:Type="String">SEVA SUMMARY &amp; TOTAL INCOME</Data></Cell>'}</Row>
-          <Row>${'<Cell ss:MergeAcross="11" ss:StyleID="Section"><Data ss:Type="String">DETAILED SEVA SUMMARY</Data></Cell>'}</Row>
+          <Row>${'<Cell ss:MergeAcross="9" ss:StyleID="Title"><Data ss:Type="String">SEVA SUMMARY &amp; TOTAL INCOME</Data></Cell>'}</Row>
+          <Row>${'<Cell ss:MergeAcross="9" ss:StyleID="Section"><Data ss:Type="String">DETAILED SEVA SUMMARY</Data></Cell>'}</Row>
           <Row>
             ${[
               'Date', 'Seva / Item Name', 'Quantity', 'Seva Amount (₹)',
-              'Cash Received (₹)', 'Cheque Received (₹)', 'Online Received (₹)',
-              'POS Received (₹)', 'UPI Received (₹)', 'Other Received (₹)',
+              'Cash Received (₹)', 'Cheque Received (₹)', 'UPI Received (₹)', 'Other Received (₹)',
               'Total Received (₹)', 'Commission (₹)',
             ]
              .map((heading) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEscape(heading)}</Data></Cell>`).join('')}
@@ -1126,8 +1124,8 @@ export default function CompleteSevaReport() {
               <Cell><Data ss:Type="String">${xmlEscape(row.name)}</Data></Cell>
               <Cell ss:StyleID="Quantity"><Data ss:Type="Number">${row.quantity}</Data></Cell>
               <Cell ss:StyleID="Currency"><Data ss:Type="Number">${row.amount}</Data></Cell>
-              ${[row.payment.cash, row.payment.cheque, row.payment.online, row.payment.pos,
-                row.payment.upi, row.payment.other, row.payment.total]
+              ${[row.payment.cash, row.payment.cheque, row.payment.upi,
+                row.payment.other, row.payment.total]
                 .map((amount) => `<Cell ss:StyleID="Currency"><Data ss:Type="Number">${amount}</Data></Cell>`).join('')}
               <Cell ss:StyleID="Currency"><Data ss:Type="Number">${row.commission}</Data></Cell>
             </Row>`
@@ -1139,8 +1137,6 @@ export default function CompleteSevaReport() {
             ${[
               detailedSummaryTotals.payment.cash,
               detailedSummaryTotals.payment.cheque,
-              detailedSummaryTotals.payment.online,
-              detailedSummaryTotals.payment.pos,
               detailedSummaryTotals.payment.upi,
               detailedSummaryTotals.payment.other,
               detailedSummaryTotals.payment.total,
@@ -1148,9 +1144,9 @@ export default function CompleteSevaReport() {
             <Cell ss:StyleID="GrandTotalCurrency"><Data ss:Type="Number">${detailedSummaryTotals.commission}</Data></Cell>
           </Row>
           <Row></Row>
-          <Row><Cell ss:MergeAcross="7" ss:StyleID="DarkSection"><Data ss:Type="String">TOTAL INCOME</Data></Cell></Row>
+          <Row><Cell ss:MergeAcross="5" ss:StyleID="DarkSection"><Data ss:Type="String">TOTAL INCOME</Data></Cell></Row>
           <Row>
-            ${['Module', 'Cash', 'Cheque', 'Online', 'POS', 'UPI', 'Other', 'Total']
+            ${['Module', 'Cash', 'Cheque', 'UPI', 'Other', 'Total']
               .map((heading) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEscape(heading)}</Data></Cell>`).join('')}
           </Row>
           ${modules.slice(1).map((row) => {
@@ -1161,7 +1157,7 @@ export default function CompleteSevaReport() {
           }).join('')}
           <Row>
             <Cell ss:StyleID="GrandTotal"><Data ss:Type="String">GRAND TOTAL</Data></Cell>
-            ${[grandTotal.cash, grandTotal.cheque, grandTotal.online, grandTotal.pos, grandTotal.upi, grandTotal.other, grandTotal.total]
+            ${[grandTotal.cash, grandTotal.cheque, grandTotal.upi, grandTotal.other, grandTotal.total]
               .map((value) => `<Cell ss:StyleID="GrandTotalCurrency"><Data ss:Type="Number">${value}</Data></Cell>`).join('')}
           </Row>
         </Table>
@@ -1256,10 +1252,7 @@ export default function CompleteSevaReport() {
                 <th>Cash</th>
                 <th>Cheque</th>
                 <th>Cheque Details</th>
-                <th>Online</th>
-                <th>Transaction Details</th>
                 <th>UPI</th>
-                <th>POS</th>
                 <th>Other</th>
                 <th>Status</th>
                 {category === 'nitya' && <><th>Rashi</th><th>Gothra</th><th>Nakshatra</th></>}
@@ -1267,7 +1260,7 @@ export default function CompleteSevaReport() {
             </thead>
             <tbody>
               {rowsForCategory.length === 0 ? (
-                <tr><td colSpan={category === 'nitya' ? 19 : 16} className="complete-seva-empty">No transactions found.</td></tr>
+                <tr><td colSpan={category === 'nitya' ? 16 : 13} className="complete-seva-empty">No transactions found.</td></tr>
               ) : rowsForCategory.map((row) => (
                 <tr key={row.id} className={row.status === 'CANCELLED' ? 'receipt-row-cancelled' : undefined}>
                   <td>{row.receiptNumber}</td>
@@ -1280,10 +1273,7 @@ export default function CompleteSevaReport() {
                   <td>{formatRupees(row.payment.cash)}</td>
                   <td>{formatRupees(row.payment.cheque)}</td>
                   <td>{row.mode === 'CHEQUE' ? modeDetail(row) : '—'}</td>
-                  <td>{formatRupees(row.payment.online)}</td>
-                  <td>{row.mode === 'ONLINE' || row.mode === 'POS' ? modeDetail(row) : '—'}</td>
                   <td>{formatRupees(row.payment.upi)}</td>
-                  <td>{formatRupees(row.payment.pos)}</td>
                   <td>{formatRupees(row.payment.other)}</td>
                   <td>{row.status}</td>
                   {category === 'nitya' && <><td>—</td><td>—</td><td>—</td></>}
@@ -1297,10 +1287,7 @@ export default function CompleteSevaReport() {
                 <td>{formatRupees(totals.cash)}</td>
                 <td>{formatRupees(totals.cheque)}</td>
                 <td />
-                <td>{formatRupees(totals.online)}</td>
-                <td />
                 <td>{formatRupees(totals.upi)}</td>
-                <td>{formatRupees(totals.pos)}</td>
                 <td>{formatRupees(totals.other)}</td>
                 <td />
                 {category === 'nitya' && <><td /><td /><td /></>}
@@ -1388,22 +1375,20 @@ export default function CompleteSevaReport() {
         </div>
         <div className="complete-seva-table-wrap">
           <table className="complete-seva-summary-table">
-            <thead><tr><th>Module</th><th>Cash</th><th>Cheque</th><th>Online</th><th>POS</th><th>UPI</th><th>Other</th><th>Total</th></tr></thead>
+            <thead><tr><th>Module</th><th>Cash</th><th>Cheque</th><th>UPI</th><th>Other</th><th>Total</th></tr></thead>
             <tbody>
               {moduleTotals.map(({ category, totals }) => (
                 <tr key={category}>
                   <td>{categoryLabels[category]}</td>
                   <td>{formatRupees(totals.cash)}</td>
                   <td>{formatRupees(totals.cheque)}</td>
-                  <td>{formatRupees(totals.online)}</td>
-                  <td>{formatRupees(totals.pos)}</td>
                   <td>{formatRupees(totals.upi)}</td>
                   <td>{formatRupees(totals.other)}</td>
                   <td>{formatRupees(totals.total)}</td>
                 </tr>
               ))}
             </tbody>
-            <tfoot><tr><td>GRAND TOTAL</td><td>{formatRupees(grandTotal.cash)}</td><td>{formatRupees(grandTotal.cheque)}</td><td>{formatRupees(grandTotal.online)}</td><td>{formatRupees(grandTotal.pos)}</td><td>{formatRupees(grandTotal.upi)}</td><td>{formatRupees(grandTotal.other)}</td><td>{formatRupees(grandTotal.total)}</td></tr></tfoot>
+            <tfoot><tr><td>GRAND TOTAL</td><td>{formatRupees(grandTotal.cash)}</td><td>{formatRupees(grandTotal.cheque)}</td><td>{formatRupees(grandTotal.upi)}</td><td>{formatRupees(grandTotal.other)}</td><td>{formatRupees(grandTotal.total)}</td></tr></tfoot>
           </table>
         </div>
       </section>

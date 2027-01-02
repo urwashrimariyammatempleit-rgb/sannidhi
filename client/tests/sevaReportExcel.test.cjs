@@ -529,10 +529,14 @@ test('Complete Seva workbook shows allocated methods in the detailed summary and
   try {
     exportExcel()
     const xml = await capturedBlob.text()
-    assert.match(xml, /ss:ExpandedColumnCount="12"/)
+    const summaryStart = xml.indexOf('<Worksheet ss:Name="SEVA SUMMARY &amp; TOTAL INCOME">')
+    const summaryEnd = xml.indexOf('</Worksheet>', summaryStart)
+    const summaryXml = xml.slice(summaryStart, summaryEnd)
+    assert.match(summaryXml, /ss:ExpandedColumnCount="10"/)
     assert.match(xml, /Cash Received \(₹\)/)
     assert.match(xml, /UPI Received \(₹\)/)
     assert.match(xml, /Other Received \(₹\)/)
+    assert.doesNotMatch(summaryXml, /Online Received|POS Received|\bOnline\b|\bPOS\b/)
     assert.match(xml, /TOTAL INCOME/)
 
     const firstItemStart = xml.indexOf('ಅನ್ನದಾನ ಕಾಣಿಕೆ')

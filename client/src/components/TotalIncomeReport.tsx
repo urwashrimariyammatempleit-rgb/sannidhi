@@ -315,8 +315,6 @@ export default function TotalIncomeReport({
       'Receipt No To',
       'Cash (Rs.)',
       'Cheque (Rs.)',
-      'Online (Rs.)',
-      'POS (Rs.)',
       'UPI (Rs.)',
       'Amount (Rs.)',
     ]
@@ -324,27 +322,23 @@ export default function TotalIncomeReport({
       await downloadReportWorkbook({
         sheetName: 'Total Income',
         headings,
-        widths: [28, 20, 20, 18, 18, 18, 18, 18, 18],
+        widths: [28, 20, 20, 18, 18, 18, 18],
         rows: rows.map((row) => [
           categoryNames[row.category],
           row.receiptFrom,
           row.receiptTo,
           row.cash,
           row.cheque,
-          row.online,
-          row.pos,
           row.upi,
           row.amount,
         ]),
-        currencyColumns: [3, 4, 5, 6, 7, 8],
-        totalColumn: 8,
+        currencyColumns: [3, 4, 5, 6],
+        totalColumn: 6,
         total: totals.amount,
         totals: {
           3: totals.cash,
           4: totals.cheque,
-          5: totals.online,
-          6: totals.pos,
-          7: totals.upi,
+          5: totals.upi,
         },
       }, `total-income-${appliedFrom}-to-${appliedTo}.xlsx`)
     } catch (exportError) {
@@ -415,17 +409,15 @@ export default function TotalIncomeReport({
                 <th>Receipt No To</th>
                 <th>Cash (Rs.)</th>
                 <th>Cheque (Rs.)</th>
-                <th>Online (Rs.)</th>
-                <th>POS (Rs.)</th>
                 <th>UPI (Rs.)</th>
                 <th>Amount (Rs.)</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={9} className="total-income-empty">Loading transactions...</td></tr>
+                <tr><td colSpan={7} className="total-income-empty">Loading transactions...</td></tr>
               ) : rows.length === 0 ? (
-                <tr><td colSpan={9} className="total-income-empty">No transactions found for the selected filters.</td></tr>
+                <tr><td colSpan={7} className="total-income-empty">No transactions found for the selected filters.</td></tr>
               ) : rows.map((row) => (
                 <tr key={row.key}>
                   <td>{categoryNames[row.category]}</td>
@@ -433,8 +425,6 @@ export default function TotalIncomeReport({
                   <td>{row.receiptTo}</td>
                   <td>{formatRupees(row.cash)}</td>
                   <td>{formatRupees(row.cheque)}</td>
-                  <td>{formatRupees(row.online)}</td>
-                  <td>{formatRupees(row.pos)}</td>
                   <td>{formatRupees(row.upi)}</td>
                   <td>{formatRupees(row.amount)}</td>
                 </tr>
@@ -445,8 +435,6 @@ export default function TotalIncomeReport({
                 <td colSpan={3}>GRAND TOTAL</td>
                 <td>{formatRupees(totals.cash)}</td>
                 <td>{formatRupees(totals.cheque)}</td>
-                <td>{formatRupees(totals.online)}</td>
-                <td>{formatRupees(totals.pos)}</td>
                 <td>{formatRupees(totals.upi)}</td>
                 <td>{formatRupees(totals.amount)}</td>
               </tr>

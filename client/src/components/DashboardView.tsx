@@ -124,8 +124,6 @@ export default function DashboardView() {
         'Receipt To',
         'Cash (Rs.)',
         'Cheque (Rs.)',
-        'Online (Rs.)',
-        'POS (Rs.)',
         'UPI (Rs.)',
         'Other (Rs.)',
         'Total (Rs.)',
@@ -134,10 +132,8 @@ export default function DashboardView() {
         1: report.details.length,
         4: report.grandTotal.cash,
         5: report.grandTotal.cheque,
-        6: report.grandTotal.online,
-        7: report.grandTotal.pos,
-        8: report.grandTotal.upi,
-        9: report.grandTotal.other,
+        6: report.grandTotal.upi,
+        7: report.grandTotal.other,
       }
 
       const paymentSummaryRows = paymentModes.map(({ key, label }) => {
@@ -176,7 +172,7 @@ export default function DashboardView() {
       await downloadReportWorkbook({
         sheetName: 'Income Summary',
         headings: summaryColumns,
-        widths: [23, 14, 24, 24, 16, 16, 16, 14, 14, 16, 17],
+        widths: [23, 14, 24, 24, 16, 16, 14, 16, 17],
         rows: report.rows.map((row) => [
           row.name,
           row.receiptCount,
@@ -184,14 +180,12 @@ export default function DashboardView() {
           row.receiptTo === '—' ? '' : row.receiptTo,
           row.cash,
           row.cheque,
-          row.online,
-          row.pos,
           row.upi,
           row.other,
           row.amount,
         ]),
-        currencyColumns: [4, 5, 6, 7, 8, 9, 10],
-        totalColumn: 10,
+        currencyColumns: [4, 5, 6, 7, 8],
+        totalColumn: 8,
         total: report.grandTotal.amount,
         totals: summaryTotals,
         summaryRows: filterSummary,
@@ -294,13 +288,13 @@ export default function DashboardView() {
           {error ? <p className="dashboard-income-error" role="alert">{error}</p> : null}
           <div className="dashboard-income-table-wrap">
             <table className="dashboard-income-table">
-              <thead><tr><th>Module Name</th><th>Receipts</th><th>Receipt No From</th><th>Receipt No To</th><th>Cash (Rs.)</th><th>Cheque (Rs.)</th><th>Online (Rs.)</th><th>POS (Rs.)</th><th>UPI (Rs.)</th><th>Other (Rs.)</th><th>Amount (Rs.)</th></tr></thead>
+              <thead><tr><th>Module Name</th><th>Receipts</th><th>Receipt No From</th><th>Receipt No To</th><th>Cash (Rs.)</th><th>Cheque (Rs.)</th><th>UPI (Rs.)</th><th>Other (Rs.)</th><th>Amount (Rs.)</th></tr></thead>
               <tbody>
-                {loading ? <tr><td colSpan={11} className="dashboard-income-empty">Loading...</td></tr> : report?.rows.map((row) => (
-                  <tr key={row.module}><td>{row.name}</td><td>{row.receiptCount}</td><td>{row.receiptFrom}</td><td>{row.receiptTo}</td><td>{formatRupees(row.cash)}</td><td>{formatRupees(row.cheque)}</td><td>{formatRupees(row.online)}</td><td>{formatRupees(row.pos)}</td><td>{formatRupees(row.upi)}</td><td>{formatRupees(row.other)}</td><td>{formatRupees(row.amount)}</td></tr>
+                {loading ? <tr><td colSpan={9} className="dashboard-income-empty">Loading...</td></tr> : report?.rows.map((row) => (
+                  <tr key={row.module}><td>{row.name}</td><td>{row.receiptCount}</td><td>{row.receiptFrom}</td><td>{row.receiptTo}</td><td>{formatRupees(row.cash)}</td><td>{formatRupees(row.cheque)}</td><td>{formatRupees(row.upi)}</td><td>{formatRupees(row.other)}</td><td>{formatRupees(row.amount)}</td></tr>
                 ))}
               </tbody>
-              <tfoot><tr><td colSpan={4}>GRAND TOTAL</td><td>{formatRupees(report?.grandTotal.cash ?? 0)}</td><td>{formatRupees(report?.grandTotal.cheque ?? 0)}</td><td>{formatRupees(report?.grandTotal.online ?? 0)}</td><td>{formatRupees(report?.grandTotal.pos ?? 0)}</td><td>{formatRupees(report?.grandTotal.upi ?? 0)}</td><td>{formatRupees(report?.grandTotal.other ?? 0)}</td><td>{formatRupees(report?.grandTotal.amount ?? 0)}</td></tr></tfoot>
+              <tfoot><tr><td colSpan={4}>GRAND TOTAL</td><td>{formatRupees(report?.grandTotal.cash ?? 0)}</td><td>{formatRupees(report?.grandTotal.cheque ?? 0)}</td><td>{formatRupees(report?.grandTotal.upi ?? 0)}</td><td>{formatRupees(report?.grandTotal.other ?? 0)}</td><td>{formatRupees(report?.grandTotal.amount ?? 0)}</td></tr></tfoot>
             </table>
           </div>
           <div className="dashboard-income-actions">
