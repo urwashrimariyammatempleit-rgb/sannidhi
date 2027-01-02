@@ -343,8 +343,10 @@ test('Shashwatha Puja Date report filters by Puja Date, totals active seva quant
 
 test('Nitya Seva receipt renders token number separately and preserves legacy Shashwatha token display', () => {
   const formatEveryYearDate = extractFunction('NityaSevaReceipt.tsx', 'formatEveryYearDate', {})
+  const recurringMonthDay = extractFunction('NityaSevaBooking.tsx', 'recurringMonthDay', {})
   const tokenLabel = extractFunction('NityaSevaReceipt.tsx', 'tokenLabel', {})
   assert.equal(formatEveryYearDate('2027-01-02'), '02-01')
+  assert.equal(recurringMonthDay('2027-01-02'), '02-01 every year')
   assert.equal(tokenLabel({
     nityaSevaId: 'nitya-1',
     tokenPrefix: 'MONTH',

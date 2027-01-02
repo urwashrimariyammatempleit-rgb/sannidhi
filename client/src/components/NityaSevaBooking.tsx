@@ -102,6 +102,11 @@ function rupees(amount: number): string {
   return `₹${amountFormatter.format(amount)}`
 }
 
+function recurringMonthDay(value: string): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(value)
+  return match ? `${match[2]}-${match[1]} every year` : ''
+}
+
 function lineAmount(line: BookingLine, masters: SevaMasterRecord[]): number {
   const master = masters.find((record) => record.id === line.sevaId)
   if (!master) return 0
@@ -793,13 +798,19 @@ export default function NityaSevaBooking({
                           />
                         </label>
                         <label className="nitya-field">
-                          <span>Select Date {selectedMaster?.disableSevaDate ? '' : <b>*</b>}</span>
+                          <span>
+                            {isShashwatha ? 'Seva Date (Every Year)' : 'Select Date'}
+                            {selectedMaster?.disableSevaDate ? '' : <b> *</b>}
+                          </span>
                           <input
                             type="date"
                             value={line.performanceDate}
                             disabled={selectedMaster?.disableSevaDate}
                             onChange={(event) => updateLine(line.id, { performanceDate: event.currentTarget.value })}
                           />
+                          {isShashwatha && !selectedMaster?.disableSevaDate && line.performanceDate && (
+                            <small>{recurringMonthDay(line.performanceDate)}</small>
+                          )}
                         </label>
                         <label className="nitya-field">
                           <span>Amount (Rs.)</span>
