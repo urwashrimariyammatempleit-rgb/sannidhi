@@ -126,7 +126,7 @@ export default function DonationReceipt({ booking }: { booking: DonationBooking 
         </p>
       </section>
 
-      <CashReceiverSignature includeDesignation />
+      <CashReceiverSignature />
     </article>
   )
 }

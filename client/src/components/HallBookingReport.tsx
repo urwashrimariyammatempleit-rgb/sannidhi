@@ -157,13 +157,11 @@ export default function HallBookingReport() {
   function reprintBooking(booking: HallBooking) {
     flushSync(() => setPrintBooking(booking))
     document.body.classList.add('temple-receipt-printing')
-    window.setTimeout(() => {
-      try {
-        window.print()
-      } finally {
-        document.body.classList.remove('temple-receipt-printing')
-      }
-    }, 100)
+    try {
+      window.print()
+    } finally {
+      document.body.classList.remove('temple-receipt-printing')
+    }
   }
 
   function printReport() {

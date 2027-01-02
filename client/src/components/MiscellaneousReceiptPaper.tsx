@@ -149,7 +149,7 @@ export default function MiscellaneousReceiptPaper({
         </p>
       </section>
 
-      <CashReceiverSignature includeDesignation />
+      <CashReceiverSignature />
     </article>
   )
 }

@@ -83,7 +83,13 @@ export default function NityaSevaReceipt({
   const isNityaBooking = booking.items.some((item) => 'nityaSevaId' in item)
 
   return (
-    <article className="nitya-receipt-paper">
+    <article
+      className={
+        isNityaBooking
+          ? 'nitya-receipt-paper'
+          : 'nitya-receipt-paper shashwatha-receipt-paper'
+      }
+    >
       <header className="nitya-receipt-header">
         <h2>{title}</h2>
         {(booking as NityaSevaBooking | ShashwathaSevaBooking & { status?: string }).status === 'CANCELLED' && (
