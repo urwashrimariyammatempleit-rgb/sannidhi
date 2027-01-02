@@ -7742,12 +7742,12 @@
     position: fixed;
     page: nitya-seva-receipt;
     z-index: 9999;
-    top: 50mm;
-    left: 15mm;
-    width: 170mm;
-    height: 90mm;
+    top: 0;
+    left: 0;
+    width: 210mm;
+    height: auto;
     margin: 0;
-    padding: 0;
+    padding: 5mm 15mm;
     overflow: visible;
     background: #fff;
   }
@@ -7756,7 +7756,7 @@
     page: nitya-seva-receipt;
     box-sizing: border-box;
     width: 170mm;
-    min-height: 90mm;
+    min-height: 0;
     max-width: none;
     margin: 0;
     padding: 2mm;
@@ -7887,12 +7887,12 @@
     display: block !important;
     position: fixed;
     z-index: 9999;
-    top: 50mm;
-    left: 15mm;
-    width: 170mm;
-    height: 90mm;
+    top: 0;
+    left: 0;
+    width: 210mm;
+    height: auto;
     margin: 0;
-    padding: 0;
+    padding: 5mm 15mm;
     overflow: visible;
     page: temple-receipt;
     color: #000;
@@ -7902,7 +7902,7 @@
   body.temple-receipt-printing .nitya-receipt-paper {
     box-sizing: border-box;
     width: 170mm;
-    min-height: 90mm;
+    min-height: 0;
     max-width: none;
     margin: 0;
     padding: 2mm;

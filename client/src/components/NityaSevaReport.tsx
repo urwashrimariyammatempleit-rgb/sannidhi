@@ -355,11 +355,13 @@ export default function NityaSevaReport() {
   function printBookingReceipt(booking: NityaSevaBooking) {
     flushSync(() => setPrintReceipt(booking))
     document.body.classList.add('nitya-seva-receipt-printing')
-    try {
-      window.print()
-    } finally {
-      document.body.classList.remove('nitya-seva-receipt-printing')
-    }
+    window.setTimeout(() => {
+      try {
+        window.print()
+      } finally {
+        document.body.classList.remove('nitya-seva-receipt-printing')
+      }
+    }, 100)
   }
 
   const summaryItems = [

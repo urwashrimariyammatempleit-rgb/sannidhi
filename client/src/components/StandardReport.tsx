@@ -498,18 +498,20 @@ export default function StandardReport({ kind }: { kind: StandardReportKind }) {
 
     flushSync(() => setPrintReceipt(receipt))
     document.body.classList.add('temple-receipt-printing')
-    try {
-      window.print()
-    } catch (printError) {
-      setError(
-        printError instanceof Error
-          ? `Unable to print receipt: ${printError.message}`
-          : 'Unable to print receipt.',
-      )
-    } finally {
-      document.body.classList.remove('temple-receipt-printing')
-      flushSync(() => setPrintReceipt(null))
-    }
+    window.setTimeout(() => {
+      try {
+        window.print()
+      } catch (printError) {
+        setError(
+          printError instanceof Error
+            ? `Unable to print receipt: ${printError.message}`
+            : 'Unable to print receipt.',
+        )
+      } finally {
+        document.body.classList.remove('temple-receipt-printing')
+        flushSync(() => setPrintReceipt(null))
+      }
+    }, 100)
   }
 
   function clearFilters() {
